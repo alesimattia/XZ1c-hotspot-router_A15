@@ -1,5 +1,38 @@
 # Report — LineageOS 22.2 (lilac) → appliance hotspot · root KernelSU
 
+---
+## ⭐ v2 — Ricostruzione su macOS (23/07/26) · correzione crash
+
+Rebuild da ROM **pristina** (`~/Downloads/lineage-22`) su macOS con debugfs Homebrew (e2fsprogs 1.47.4). Diagnosi eseguita sul device reale via `adb` + `logcat`.
+
+**Pacchetto prodotto:** `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v2.zip` (root progetto) — **~844 MB** · non firmato · flash via **TWRP**.
+
+### Cause radice individuate (non era "debloat eccessivo")
+- **Settings/Launcher/DocumentsUI si chiudevano** → `SettingsHomepageActivity: "Device is not provisioned, exiting"`. Il debloat aveva rimosso **LineageSetupWizard** + `ro.setupwizard.mode=DISABLED`, ma `device_provisioned`/`user_setup_complete` (runtime) non venivano mai impostati: dovevano essere settati dal modulo KSU, **mai installato perché KSU crashava**. Verificato dal vivo: impostando i flag via `settings put`, Settings si apre.
+- **KernelSU-Next crash** → `UnsatisfiedLinkError: libkernelsu.so not found`: `install_sysapp.py` copiava solo l'APK, senza estrarre le `.so` native in `lib/arm64/`.
+- **Camera `Available cameras: 0`** → HAL vendor `vendor.somc.hardware.camera.provider@1.0-service` in esecuzione ma 0 sensori: livello **kernel/vendor**, fuori da `/system`. **Fuori scope** (serve root per diagnosi dmesg).
+- **Bootanimation "android" lampeggiante** → fallback stock di SurfaceFlinger quando manca `bootanimation.zip`.
+
+### Modifiche v2 rispetto alla v1
+- **Debloat più prudente**: ripristinati **LineageSetupWizard** (+ overlay Yoshino + privapp whitelist + RRO), **CertInstaller**, **CompanionDeviceManager**, **DownloadProviderUi**. Tenuti **DocumentsUI** (picker SAF) e **LineageParts** (contiene Trust — non isolabile). 655 file + 207 dir rimossi.
+- **Fix KSU**: Manager installato come system app **con `lib/arm64/{libkernelsu,libksud,libadbroot,libandroidx.graphics.path}.so`** (label `system_file`).
+- **AlphaInventor File Manager** aggiunto come system app in `/system/app/AlphaFileManager`.
+- **build.prop**: `ro.storage_manager.enabled=false`, suoni default, **`debug.sf.nobootanimation=1`** (spegne il fallback). **Nessun** `setupwizard.mode=DISABLED` (wizard ripristinato → provisioning automatico al primo boot).
+- **vendor.img**: rimosso `fileencryption=ice` dal `/vendor/etc/fstab.lilac` → **device encryption disabilitata** (richiede **wipe/format di /data**).
+
+### Flash v2
+1. Recovery **TWRP** (zip non firmato).
+2. **Wipe → Format Data** (obbligatorio: encryption disabilitata; azzera anche lo stato sporco del primo boot v1).
+3. `adb sideload lineage-...-v2.zip` (flasha system+vendor+boot).
+4. Primo boot: parte **LineageSetupWizard** → completa il setup (imposta `device_provisioned`) → Settings e le altre app si aprono. Nessuna bootanimation (schermo nero in boot = atteso).
+5. Apri **KernelSU-Next**: ora si avvia. ⚠️ Se dà "manager non autorizzato" è il problema di firma del kernel (vedi §2), non il crash risolto qui.
+
+### Toolchain v2 (macOS)
+`TOOLS/appliance_system_macos.py` (debloat+KSU+AlphaInventor+build.prop via debugfs brew) · `sdat2img.py`/`img2simg.py`/`img2sdat.py` · `brotli`/`e2fsprogs` Homebrew. Immagini intermedie in `EXTRACTED/` (gitignored).
+
+---
+
+
 **Dispositivo:** Sony Xperia XZ1 Compact (`lilac`) · Android 15 / SDK 35 · kernel **4.4.302-JustinLin099** (msm8998, 2SI, non-GKI) con **KernelSU-Next integrato**
 **Sorgente:** `lineage-22.2-20260427-UNOFFICIAL-lilac-KSU.zip` (build justinlin099, variante KSU, firmata)
 **Pacchetto prodotto:** `C:\xz\lineage-22.2-20260427-lilac-appliance-KSU-debloat.zip` — **~906,6 MB** · non firmato · `adb sideload`
