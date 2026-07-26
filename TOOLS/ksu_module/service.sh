@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Modulo Magisk: eseguito in late_start service (dopo l'avvio).
+# Modulo KernelSU: eseguito in late_start service (dopo l'avvio).
 # Disabilita le animazioni e forza lo stato provisioned (SetupWizard rimosso).
 
 # attende il completamento del boot (servizio settings pronto)

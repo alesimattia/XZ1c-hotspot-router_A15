@@ -5,7 +5,7 @@ metadata:
   type: reference
 ---
 
-Sorgente del debloat appliance (progetto `A:\xz`). ROM = **LineageOS 22.2 UNOFFICIAL** per Sony XZ1 Compact `lilac`, build di **justinlin099** (`github.com/justinlin099/Justin-Android-Release`, tag `lineage-22.2-20260427-UNOFFICIAL-lilac`).
+Sorgente del debloat appliance. ROM = **LineageOS 22.2 UNOFFICIAL** per Sony XZ1 Compact `lilac`, build di **justinlin099** (`github.com/justinlin099/Justin-Android-Release`, tag `lineage-22.2-20260427-UNOFFICIAL-lilac`).
 
 ## Release: due varianti (firmate SignApk)
 - `lineage-22.2-20260427-UNOFFICIAL-lilac-KSU.zip` (1.043.052.896 B) — **KernelSU-Next integrato nel kernel**.
@@ -15,8 +15,9 @@ Sorgente del debloat appliance (progetto `A:\xz`). ROM = **LineageOS 22.2 UNOFFI
 ## Kernel / root
 - Kernel: **Linux 4.4.302-JustinLin099**, gzip, msm8998 (SD835), **non-GKI**, boot HEADER_VER 0, **2SI** (ramdisk con init 4MB + second_stage_resources; cmdline senza skip_initramfs → LEGACYSAR=false).
 - **KernelSU-Next E' integrato nel kernel** della variante KSU (verificato con `grep -a` sul kernel decompresso: 294 match, `/data/adb/ksud`, `kernelsu/hook/setuid_hook.c`, `kernelsu/policy/allowlist.c`, `KERNEL_SU`). ⚠️ `strings|grep` dava FALSO NEGATIVO (0 match) — usare SEMPRE `grep -a`/`grep -ao` per marker binari.
-- Conseguenza: su questa build il root e' GIA' presente → **NON applicare Magisk**, lasciare `boot.img` intatto. Serve solo il **Manager KernelSU-Next** (app) post-boot.
-- ⚠️ Manager: KSU-Next v3.3.0 ha `.ko` solo GKI (5.10+), MA l'app Manager dialoga col driver gia' nel kernel 4.4. Funziona se il kernel usa la **firma manager ufficiale** KSU-Next; se justinlin099 ha usato firma custom → "manager non autorizzato", serve la sua versione. (Da confermare sul device.)
+- Conseguenza: su questa build il root e' GIA' presente (driver compilato nel kernel, non caricato a runtime) → `boot.img` da flashare **invariato**, niente da patchare. Manca solo il **Manager KernelSU-Next** (app) post-boot, che e' la UI di gestione dell'allowlist, non il root.
+- Driver = KSU-Next branch `dev`, tag **v3.2.0-legacy**, versione **33132**, hook **Kprobes**, interfaccia ioctl/supercall. Firma manager = quella **ufficiale** KSU-Next (default upstream). Manager obbligatorio **v3.2.0 (33129)**, da installare come **app utente** (mai in /system/app). Dettagli e prove in [[project-root-ksu-lilac]].
+- Nessun kernel piu' recente esiste per lilac: la build 20260510 ha kernel e driver identici (ed e' una variante DCM "nfc testing").
 
 ## Recovery (importante)
 - `updater-script` della ROM flasha SOLO system+vendor+boot; **NON flasha recovery**. Il `recovery.img` nello zip NON e' usato dallo script.

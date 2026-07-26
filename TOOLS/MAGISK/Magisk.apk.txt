@@ -1,3 +1,0 @@
-Download from official repo and put here.
-
-https://github.com/topjohnwu/magisk/releases

@@ -5,11 +5,11 @@ metadata:
   type: project
 ---
 
-Rebuild v2 (23/07/26) della ROM appliance lilac. Diagnosi fatta sul **device reale** (adb+logcat), non da ispezione statica. Vedi [[reference-rom-lilac-ksu]] per la ROM sorgente, [[reference-toolchain-macos]] per la pipeline.
+Rebuild v2 (23/07/26) della ROM appliance lilac. Diagnosi fatta sul **device reale** (adb+logcat), non da ispezione statica. Vedi [[reference-rom-lilac-ksu]] per la ROM sorgente, [[reference-toolchain-debloat]] per la pipeline.
 
 ## Cause radice (la premessa "debloat ha rimosso troppo" era ERRATA)
 - **Settings/Launcher/DocumentsUI NON erano rotti**: giravano (PID stabili, `am start -W` = Status ok, disegnano). Si chiudevano solo perche' `Settings.Global.device_provisioned=0` → log `SettingsHomepageActivity: "Device is not provisioned, exiting Settings"`. Catena: debloat rimosse **LineageSetupWizard** + `ro.setupwizard.mode=DISABLED` → nessuno imposta `device_provisioned`/`user_setup_complete` (settings runtime) → dovevano essere settati dal modulo `appliance_tweaks-ksu.zip`, MAI installato perche' KSU Manager crashava. Fix verificato dal vivo: `settings put global device_provisioned 1; settings put secure user_setup_complete 1` → Settings si apre.
-- **KernelSU-Next crash**: `java.lang.UnsatisfiedLinkError: dlopen failed: library "libkernelsu.so" not found`. `install_sysapp.py` copiava solo l'APK in `/system/app/KernelSUNext/`, SENZA estrarre le native lib. L'APK contiene `lib/arm64-v8a/{libkernelsu,libksud,libadbroot,libandroidx.graphics.path}.so`. Fix: estrarle in `/system/app/KernelSUNext/lib/arm64/` (nome dir `arm64`, non `arm64-v8a`), label SELinux `u:object_r:system_file:s0`.
+- **KernelSU-Next crash**: `java.lang.UnsatisfiedLinkError: dlopen failed: library "libkernelsu.so" not found`. `install_sysapp.py` copiava solo l'APK in `/system/app/KernelSUNext/`, SENZA estrarre le native lib (l'APK ha `lib/arm64-v8a/{libkernelsu,libksud,libadbroot,libandroidx.graphics.path}.so`, in /system va la dir `arm64`). ⚠️ Il fix v2 (estrazione lib in `/system/app/KernelSUNext/lib/arm64/`) e' **superato e sbagliato nell'impostazione**: il manager non deve stare in `/system/app` affatto → [[project-root-ksu-lilac]]. Il crash resta comunque la spiegazione del "KSU Manager crashava" della v1.
 - **Camera `Available cameras: 0`**: HAL vendor `vendor.somc.hardware.camera.provider@1.0-service` (PID vivo) + `cameraserver` running, ma `dumpsys media.camera` = 0 device. Debloat NON tocca /system/lib|bin|etc/vintf|vendor → problema **kernel/vendor** (boot.img KSU justinlin099 o firmware), FUORI scope /system. Serve root per dmesg. Non risolvibile via system.img.
 - **Bootanimation "android" lampeggiante**: fallback stock SurfaceFlinger quando manca `bootanimation.zip`. Fix: `debug.sf.nobootanimation=1` in build.prop (rimuovere lo zip non basta).
 
@@ -24,5 +24,5 @@ Rebuild v2 (23/07/26) della ROM appliance lilac. Diagnosi fatta sul **device rea
 - ADB: `adb root` bloccato ("enable in Developer options"). Shell = uid 2000 shell, SELinux blocca molte query (find hwservice, ecc.). `su` non funziona (KSU rotto).
 - Fingerprint `Sony/G8441/G8441:9/...` (base vendor Android 9), LineageOS 22.2. `ro.crypto.state=encrypted` type=file. `verifiedbootstate=orange` (bootloader unlocked).
 
-## Output v2
-`lineage-22.2-20260427-lilac-appliance-KSU-debloat-v2.zip` (~844 MB, root progetto, non firmato, flash TWRP). Updater-script standard (system+vendor+boot). Flash: TWRP → Format Data → sideload → primo boot completa SetupWizard.
+## Output v2 → sostituito dalla v3
+La v2 (`...-debloat-v2.zip`) e' stata **rimossa**: sostituita da `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v3.zip` (879.175.225 B, root progetto, non firmato, flash TWRP), identica tranne il fix manager KSU ([[project-root-ksu-lilac]]). Updater-script standard (system+vendor+boot). Flash: TWRP → Format Data → sideload → primo boot completa SetupWizard, poi installare a mano l'APK del manager da `/system/etc/ksu/`.

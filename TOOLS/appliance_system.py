@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Modifica system.img (LineageOS 22.2 lilac) per appliance-hotspot su macOS,
-tramite debugfs di Homebrew (e2fsprogs 1.47.x — `write` crea correttamente il
-dirent, nessun workaround write+link necessario).
+COSA modificare nelle immagini per la ROM appliance-hotspot lilac. Unica fonte
+di verita' delle liste di debloat: usata dalla build su macOS e su Windows
+(il COME sta in rom_toolchain.py, l'ORCHESTRAZIONE in rom_build.py).
 
-Un'unica esecuzione:
-  1) DEBLOAT PRUDENTE  - rimuove app/overlay/font/audio/bootanimation/orfani, MA
+system.img:
+  1) DEBLOAT PRUDENTE - rimuove app/overlay/font/audio/bootanimation/orfani, MA
      mantiene i componenti la cui rimozione rompeva funzioni:
        - LineageSetupWizard (+overlay Yoshino +privapp whitelist +rro): il wizard
          imposta device_provisioned al primo boot -> senza di lui Settings esce
@@ -14,34 +14,35 @@ Un'unica esecuzione:
        - CertInstaller, CompanionDeviceManager, DownloadProviderUi: margine di
          sicurezza per certificati/Bluetooth companion/Storage Access Framework.
        - DocumentsUI e LineageParts restano (mai stati in lista).
-  2) FIX KSU  - installa il Manager KernelSU-Next come system app CON le librerie
-     native estratte in lib/arm64/ (il crash era `libkernelsu.so not found`).
-  3) AlphaInventor File Manager  - installato come system app.
-  4) build.prop  - storage_manager=false, suoni di default, debug.sf.nobootanimation=1
+  2) MANAGER KSU - l'APK viene depositato in /system/etc/ksu/ e va installato
+     manualmente al primo boot (dal file manager). NON va messo in /system/app:
+     il driver cerca il manager solo in /data/app (throne_tracker:
+     search_manager("/data/app", 2)), quindi un manager system-app non viene mai
+     riconosciuto e l'app segnala "kernel non-GKI non supportato". Inoltre un
+     APK di sistema con versionCode piu' alto fa rollback dell'installazione
+     utente al reboot. Versione OBBLIGATORIA v3.2.0 (33129): il driver nel
+     kernel e' v3.2.0-legacy (33132) e il manager v3.3.0 pretende >= 33188.
+  3) AlphaInventor File Manager - installato come system app.
+  4) build.prop - storage_manager=false, suoni di default, debug.sf.nobootanimation=1
      (spegne il fallback "android" di SurfaceFlinger). NIENTE setupwizard.mode=DISABLED
      (il wizard e' ripristinato).
+
+vendor.img:
+  5) fstab.lilac - rimuove `,fileencryption=ice` dalla riga /data (FBE Qualcomm
+     ICE). Richiede **format /data** al flash.
 
 Cancellazione/scrittura IN-PLACE: preserva permessi, uid/gid e label SELinux dei
 file rimanenti; ai file aggiunti applica mode/uid/gid/label corretti.
 
-@since 23/07/26 Mattia Alesi
+@since 23/07/26 Mattia Alesi (riscritto cross-platform il 26/07/26)
 """
-import subprocess, sys, os
+import os
+import re
 
-DEBUGFS = "/opt/homebrew/opt/e2fsprogs/sbin/debugfs"
-ROOT = "/Users/alesimattia/Documents/PROGETTi/XZ1c-hotspot-router_A15"
-IMG = os.path.join(ROOT, "EXTRACTED", "system.img")
-WORK = "/private/tmp/claude-501/-Users-alesimattia-Documents-PROGETTi-XZ1c-hotspot-router-A15/07dd1423-c717-4731-9174-8ce168a3593e/scratchpad"
-
-KSU_APK = os.path.join(ROOT, "TOOLS", "KernelSU-Next-v3.3.0.apk")
-KSU_LIBDIR = os.path.join(WORK, "ksu_lib")          # .so arm64 gia' estratte
-ALPHA_APK = os.path.join(ROOT, "com.alphainventor.filemanager_3.8.2-2103082_minAPI21(nodpi)_apkmirror.com.apk")
-
-MODE = "--apply" if "--apply" in sys.argv[1:] else "--dry-run"
-CTX_SYS = b"u:object_r:system_file:s0\x00"
+from rom_toolchain import CTX_SYSTEM, CTX_VENDOR_CONFIG, ToolchainError
 
 # ============================================================================
-#  TARGET DI RIMOZIONE  (lista debloat.py MENO i ripristini prudenti)
+#  TARGET DI RIMOZIONE
 # ============================================================================
 APP_DIRS = [
     # --- /system/app ---  (CertInstaller e CompanionDeviceManager RIPRISTINATI)
@@ -147,175 +148,17 @@ SINGLE_FILES = [
     "/system/system_ext/etc/sysconfig/allowlist_com.stevesoltys.seedvault.xml",
 ]
 
-
 # ============================================================================
-#  HELPER debugfs
+#  AGGIUNTE
 # ============================================================================
-def dbg(cmd, write=False):
-    args = [DEBUGFS] + (["-w"] if write else []) + ["-R", cmd, IMG]
-    return subprocess.run(args, capture_output=True, text=True)
+KSU_DIR = "/system/etc/ksu"
+ALPHA_DIR = "/system/app/AlphaFileManager"
+BUILD_PROP = "/system/build.prop"
+VENDOR_FSTAB = "/vendor/etc/fstab.lilac"
 
-
-def dbg_batch(cmd_lines):
-    cf = os.path.join(WORK, "dbg_cmds.txt")
-    with open(cf, "w", newline="\n") as fh:
-        fh.write("\n".join(cmd_lines) + "\n")
-    return subprocess.run([DEBUGFS, "-w", "-f", cf, IMG], capture_output=True, text=True)
-
-
-def exists(path):
-    r = dbg(f"stat {path}")
-    return "Inode:" in r.stdout and "File not found" not in (r.stdout + r.stderr)
-
-
-def ls_entries(path):
-    r = dbg(f"ls -l -p {path}")
-    out = []
-    for line in r.stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("/"):
-            continue
-        p = line.split("/")
-        if len(p) < 7:
-            continue
-        mode, name = p[2], p[5]
-        if name in (".", "..", ""):
-            continue
-        out.append((mode, name))
-    return out
-
-
-def walk(path):
-    files, dirs = [], []
-    for mode, name in ls_entries(path):
-        full = f"{path}/{name}"
-        if mode.startswith("04"):
-            f, d = walk(full)
-            files += f
-            dirs += d
-            dirs.append(full)
-        else:
-            files.append(full)
-    return files, dirs
-
-
-# ============================================================================
-#  RIMOZIONI
-# ============================================================================
-def build_removals():
-    rm_files, rmdir_dirs = [], []
-
-    def schedule_dir(d):
-        if not exists(d):
-            print(f"  [skip] assente: {d}")
-            return
-        f, sub = walk(d)
-        rm_files.extend(f)
-        rmdir_dirs.extend(sub)
-        rmdir_dirs.append(d)
-
-    print("== App dirs ==")
-    for d in APP_DIRS:
-        schedule_dir(d)
-
-    print("== Overlay ==")
-    for name in OVERLAY_ENTRIES:
-        full = f"{OVERLAY_BASE}/{name}"
-        if name.endswith(".apk"):
-            if exists(full):
-                rm_files.append(full)
-            else:
-                print(f"  [skip] assente: {full}")
-        else:
-            schedule_dir(full)
-
-    print("== Font (sans-only) ==")
-    kept = 0
-    for mode, name in ls_entries(FONTS_DIR):
-        if name in FONTS_KEEP:
-            kept += 1
-            continue
-        rm_files.append(f"{FONTS_DIR}/{name}")
-    print(f"  font mantenuti: {kept} (attesi {len(FONTS_KEEP)})")
-
-    print("== Audio (1 per tipo) ==")
-    for sub, keep in AUDIO_KEEP.items():
-        base = f"{AUDIO_BASE}/{sub}"
-        if not exists(base):
-            print(f"  [skip] assente: {base}")
-            continue
-        for mode, name in ls_entries(base):
-            if name in keep:
-                continue
-            rm_files.append(f"{base}/{name}")
-
-    print("== File singoli ==")
-    for f in SINGLE_FILES:
-        if exists(f):
-            rm_files.append(f)
-        else:
-            print(f"  [skip] assente: {f}")
-
-    return rm_files, rmdir_dirs
-
-
-# ============================================================================
-#  AGGIUNTE (system app con label SELinux)
-# ============================================================================
-def ctx_file():
-    p = os.path.join(WORK, "ctx_sys.bin")
-    with open(p, "wb") as fh:
-        fh.write(CTX_SYS)
-    return p
-
-
-def cmds_install_app(appdir, files):
-    """files: lista di (src_locale, dest_rel). Crea appdir e sotto-dir, scrive
-    i file con mode 0644, uid/gid 0, label system_file. Ritorna righe debugfs."""
-    ctx = ctx_file()
-    lines = []
-    # crea appdir + TUTTE le directory intermedie (debugfs mkdir non crea i genitori)
-    subdirs = {appdir}
-    for _, rel in files:
-        d = os.path.dirname(f"{appdir}/{rel}")
-        while d and d.startswith(appdir):
-            subdirs.add(d)
-            if d == appdir:
-                break
-            d = os.path.dirname(d)
-    # ordina per profondita' (padri prima)
-    for d in sorted(subdirs, key=lambda x: x.count("/")):
-        lines += [f"mkdir {d}", f"sif {d} mode 040755",
-                  f"sif {d} uid 0", f"sif {d} gid 0",
-                  f"ea_set -f {ctx} {d} security.selinux"]
-    for src, rel in files:
-        dest = f"{appdir}/{rel}"
-        lines += [f"write {src} {dest}", f"sif {dest} mode 0100644",
-                  f"sif {dest} uid 0", f"sif {dest} gid 0",
-                  f"ea_set -f {ctx} {dest} security.selinux"]
-    return lines
-
-
-def cmds_ksu():
-    libs = ["libkernelsu.so", "libksud.so", "libadbroot.so", "libandroidx.graphics.path.so"]
-    files = [(KSU_APK, "KernelSUNext.apk")]
-    for so in libs:
-        files.append((os.path.join(KSU_LIBDIR, so), f"lib/arm64/{so}"))
-    return cmds_install_app("/system/app/KernelSUNext", files)
-
-
-def cmds_alpha():
-    return cmds_install_app("/system/app/AlphaFileManager",
-                            [(ALPHA_APK, "AlphaFileManager.apk")])
-
-
-# ============================================================================
-#  build.prop
-# ============================================================================
-BP = "/system/build.prop"
-APPEND = """\
+BUILDPROP_APPEND = """\
 ####################################
-# Appliance-hotspot (Mattia Alesi) - 23/07/26
+# Appliance-hotspot (Mattia Alesi)
 ####################################
 # Suoni di default -> unico file mantenuto per tipo
 ro.config.ringtone=Orion.ogg
@@ -326,64 +169,145 @@ debug.sf.nobootanimation=1
 """
 
 
-def cmds_buildprop():
-    dump = os.path.join(WORK, "bp_orig.prop")
-    dbg(f"dump {BP} {dump}")
-    text = open(dump, "r", encoding="utf-8", newline="\n").read()
+def assert_pristine(tc, img):
+    """L'editing NON e' idempotente (mkdir/write incondizionati, build.prop
+    appesa): rifiuta un'immagine gia' processata."""
+    for marker in (KSU_DIR, ALPHA_DIR):
+        if tc.exists(img, marker):
+            raise ToolchainError(
+                f"{marker} esiste gia': immagine gia' processata. "
+                "Riparti dallo zip OTA pristino.")
+
+
+def build_removals(tc, img, log=print):
+    """(rm_files, rmdir_dirs) da rimuovere, in ordine sicuro."""
+    rm_files, rmdir_dirs = [], []
+
+    def schedule_dir(d):
+        if not tc.exists(img, d):
+            log(f"  [skip] assente: {d}")
+            return
+        f, sub = tc.walk(img, d)
+        rm_files.extend(f)
+        rmdir_dirs.extend(sub)
+        rmdir_dirs.append(d)
+
+    log("== App dirs ==")
+    for d in APP_DIRS:
+        schedule_dir(d)
+
+    log("== Overlay ==")
+    for name in OVERLAY_ENTRIES:
+        full = f"{OVERLAY_BASE}/{name}"
+        if name.endswith(".apk"):
+            if tc.exists(img, full):
+                rm_files.append(full)
+            else:
+                log(f"  [skip] assente: {full}")
+        else:
+            schedule_dir(full)
+
+    log("== Font (sans-only) ==")
+    kept = 0
+    for _mode, name in tc.ls_entries(img, FONTS_DIR):
+        if name in FONTS_KEEP:
+            kept += 1
+            continue
+        rm_files.append(f"{FONTS_DIR}/{name}")
+    log(f"  font mantenuti: {kept} (attesi {len(FONTS_KEEP)})")
+
+    log("== Audio (1 per tipo) ==")
+    for sub, keep in AUDIO_KEEP.items():
+        base = f"{AUDIO_BASE}/{sub}"
+        if not tc.exists(img, base):
+            log(f"  [skip] assente: {base}")
+            continue
+        for _mode, name in tc.ls_entries(img, base):
+            if name not in keep:
+                rm_files.append(f"{base}/{name}")
+
+    log("== File singoli ==")
+    for f in SINGLE_FILES:
+        if tc.exists(img, f):
+            rm_files.append(f)
+        else:
+            log(f"  [skip] assente: {f}")
+
+    return rm_files, rmdir_dirs
+
+
+def _rewrite_buildprop(tc, img, log=print):
+    orig = os.path.join(tc.work, "build.prop.orig")
+    if os.path.exists(orig):
+        os.remove(orig)
+    tc.read_file(img, BUILD_PROP, orig)
+    text = open(orig, "r", encoding="utf-8", newline="\n").read()
     if "ro.storage_manager.enabled=true" in text:
         text = text.replace("ro.storage_manager.enabled=true",
                             "ro.storage_manager.enabled=false")
-    if "# end of file" in text:
-        text = text.replace("# end of file", APPEND + "# end of file")
-    else:
-        text = text.rstrip("\n") + "\n" + APPEND
-    newbp = os.path.join(WORK, "bp_new.prop")
-    open(newbp, "w", encoding="utf-8", newline="\n").write(text)
-    ctx = ctx_file()
-    return [f"rm {BP}", f"write {newbp} {BP}", f"sif {BP} mode 0100600",
-            f"sif {BP} uid 0", f"sif {BP} gid 0",
-            f"ea_set -f {ctx} {BP} security.selinux"]
-
-
-# ============================================================================
-def main():
-    print(f"IMG  = {IMG}\nMODE = {MODE}\n")
-    rm_files, rmdir_dirs = build_removals()
-    rm_cmds = [f"rm {p}" for p in rm_files] + [f"rmdir {p}" for p in rmdir_dirs]
-
-    add_cmds = cmds_ksu() + cmds_alpha() + cmds_buildprop()
-
-    print(f"\n=== TOTALI ===")
-    print(f"file da rm   : {len(rm_files)}")
-    print(f"dir da rmdir : {len(rmdir_dirs)}")
-    print(f"comandi aggiunta (KSU+Alpha+build.prop): {len(add_cmds)}")
-
-    listing = os.path.join(WORK, "removal_list.txt")
-    with open(listing, "w", newline="\n", encoding="utf-8") as fh:
-        fh.write("# FILE (rm)\n" + "\n".join(rm_files) +
-                 "\n\n# DIR (rmdir)\n" + "\n".join(rmdir_dirs) + "\n")
-    print(f"lista salvata: {listing}")
-
-    if MODE == "--dry-run":
-        print("\n[DRY-RUN] nessuna modifica.")
+    if "debug.sf.nobootanimation" in text:
+        log("  [skip] build.prop gia' modificata")
         return
-
-    print("\n[APPLY] rimozioni...")
-    r = dbg_batch(rm_cmds)
-    errs = [l for l in r.stdout.splitlines()
-            if ("not found" in l.lower() or "error" in l.lower())]
-    print(f"  rimozioni: {'OK' if not errs else str(len(errs))+' messaggi'}")
-    for e in errs[:20]:
-        print("   " + e)
-
-    print("[APPLY] aggiunte (KSU + AlphaInventor + build.prop)...")
-    r = dbg_batch(add_cmds)
-    errs = [l for l in r.stdout.splitlines()
-            if ("not found" in l.lower() or "error" in l.lower())]
-    for e in errs[:20]:
-        print("   " + e)
-    print("  aggiunte completate.")
+    if "# end of file" in text:
+        text = text.replace("# end of file", BUILDPROP_APPEND + "# end of file")
+    else:
+        text = text.rstrip("\n") + "\n" + BUILDPROP_APPEND
+    new = os.path.join(tc.work, "build.prop.new")
+    open(new, "w", encoding="utf-8", newline="\n").write(text)
+    tc.dbg(img, f"rm {BUILD_PROP}", write=True)
+    tc.write_file(img, new, BUILD_PROP, mode="0100600", ctx=CTX_SYSTEM)
+    log("  build.prop riscritta (mode 0600)")
 
 
-if __name__ == "__main__":
-    main()
+def apply_system(tc, img, ksu_apk, alpha_apk, dry_run=False, log=print):
+    """Debloat + aggiunte su system.img. Ritorna il numero di file rimossi."""
+    for p, what in ((ksu_apk, "APK manager KernelSU"), (alpha_apk, "APK file manager")):
+        if not os.path.isfile(p):
+            raise ToolchainError(f"{what} non trovato: {p}")
+    assert_pristine(tc, img)
+
+    rm_files, rmdir_dirs = build_removals(tc, img, log)
+    log(f"\n  file da rm: {len(rm_files)} | dir da rmdir: {len(rmdir_dirs)}")
+    if dry_run:
+        log("  [DRY-RUN] nessuna modifica a system.img")
+        return len(rm_files)
+
+    r = tc.dbg_batch(img, [f"rm {p}" for p in rm_files] +
+                          [f"rmdir {p}" for p in rmdir_dirs], tag="removals")
+    for line in r.stdout.splitlines():
+        if "error" in line.lower():
+            log("   " + line)
+
+    log(f"  APK manager -> {KSU_DIR}/{os.path.basename(ksu_apk)}")
+    tc.write_file(img, ksu_apk, f"{KSU_DIR}/{os.path.basename(ksu_apk)}")
+    log(f"  file manager -> {ALPHA_DIR}/AlphaFileManager.apk")
+    tc.write_file(img, alpha_apk, f"{ALPHA_DIR}/AlphaFileManager.apk")
+    _rewrite_buildprop(tc, img, log)
+    return len(rm_files)
+
+
+def apply_vendor(tc, img, dry_run=False, log=print):
+    """Disattiva la File Based Encryption nella riga /data di fstab.lilac."""
+    if not tc.exists(img, VENDOR_FSTAB):
+        log(f"  [skip] {VENDOR_FSTAB} assente")
+        return False
+    local = os.path.join(tc.work, "fstab.lilac")
+    if os.path.exists(local):
+        os.remove(local)
+    tc.read_file(img, VENDOR_FSTAB, local)
+    text = open(local, "r", encoding="utf-8", newline="\n").read()
+    if ",fileencryption=ice" not in text:
+        log("  [skip] fileencryption gia' rimossa")
+        return False
+    mode = re.search(r"Mode:\s+0?(\d{3,4})", tc.dbg(img, f"stat {VENDOR_FSTAB}").stdout)
+    mode = f"0100{mode.group(1)[-3:]}" if mode else "0100644"
+    if dry_run:
+        log("  [DRY-RUN] rimuoverei ',fileencryption=ice' da fstab.lilac")
+        return True
+    new = os.path.join(tc.work, "fstab.lilac.new")
+    open(new, "w", encoding="utf-8", newline="\n").write(
+        text.replace(",fileencryption=ice", ""))
+    tc.dbg(img, f"rm {VENDOR_FSTAB}", write=True)
+    tc.write_file(img, new, VENDOR_FSTAB, mode=mode, ctx=CTX_VENDOR_CONFIG)
+    log(f"  fstab.lilac riscritta senza FBE (mode {mode})")
+    return True

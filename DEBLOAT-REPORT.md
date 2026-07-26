@@ -5,17 +5,18 @@
 
 Rebuild da ROM **pristina** (`~/Downloads/lineage-22`) su macOS con debugfs Homebrew (e2fsprogs 1.47.4). Diagnosi eseguita sul device reale via `adb` + `logcat`.
 
-**Pacchetto prodotto:** `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v2.zip` (root progetto) — **~844 MB** · non firmato · flash via **TWRP**.
+**Pacchetto prodotto:** `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v3.zip` (root progetto) — **879.175.225 B (~838 MB)** · non firmato · flash via **TWRP**. La v2 e' stata rimossa: differiva solo per il manager KernelSU (vedi sotto).
 
 ### Cause radice individuate (non era "debloat eccessivo")
 - **Settings/Launcher/DocumentsUI si chiudevano** → `SettingsHomepageActivity: "Device is not provisioned, exiting"`. Il debloat aveva rimosso **LineageSetupWizard** + `ro.setupwizard.mode=DISABLED`, ma `device_provisioned`/`user_setup_complete` (runtime) non venivano mai impostati: dovevano essere settati dal modulo KSU, **mai installato perché KSU crashava**. Verificato dal vivo: impostando i flag via `settings put`, Settings si apre.
 - **KernelSU-Next crash** → `UnsatisfiedLinkError: libkernelsu.so not found`: `install_sysapp.py` copiava solo l'APK, senza estrarre le `.so` native in `lib/arm64/`.
+- **Manager KSU mai riconosciuto** (v3) → `"i kernel non-GKI non sono supportati"`: il driver cerca il manager solo in `/data/app` (`search_manager("/data/app", 2)`), quindi un manager in `/system/app` non viene mai incoronato; inoltre l'APK di sistema (33214) faceva rollback al reboot dell'installazione utente. Fix: APK depositato in `/system/etc/ksu/` e installato a mano al primo boot, versione **v3.2.0 (33129)** perche' il driver e' `v3.2.0-legacy` (33132) e il v3.3.0 pretende >= 33188. Verificato sul device: manager "In esecuzione", hook Kprobes.
 - **Camera `Available cameras: 0`** → HAL vendor `vendor.somc.hardware.camera.provider@1.0-service` in esecuzione ma 0 sensori: livello **kernel/vendor**, fuori da `/system`. **Fuori scope** (serve root per diagnosi dmesg).
 - **Bootanimation "android" lampeggiante** → fallback stock di SurfaceFlinger quando manca `bootanimation.zip`.
 
 ### Modifiche v2 rispetto alla v1
 - **Debloat più prudente**: ripristinati **LineageSetupWizard** (+ overlay Yoshino + privapp whitelist + RRO), **CertInstaller**, **CompanionDeviceManager**, **DownloadProviderUi**. Tenuti **DocumentsUI** (picker SAF) e **LineageParts** (contiene Trust — non isolabile). 655 file + 207 dir rimossi.
-- **Fix KSU**: Manager installato come system app **con `lib/arm64/{libkernelsu,libksud,libadbroot,libandroidx.graphics.path}.so`** (label `system_file`).
+- **Fix KSU (v3)**: il Manager NON e' piu' un'app di sistema. L'APK **v3.2.0 (33129)** viene depositato in `/system/etc/ksu/` (0644, label `system_file`) e installato dall'utente al primo boot: il driver cerca il manager solo in `/data/app`.
 - **AlphaInventor File Manager** aggiunto come system app in `/system/app/AlphaFileManager`.
 - **build.prop**: `ro.storage_manager.enabled=false`, suoni default, **`debug.sf.nobootanimation=1`** (spegne il fallback). **Nessun** `setupwizard.mode=DISABLED` (wizard ripristinato → provisioning automatico al primo boot).
 - **vendor.img**: rimosso `fileencryption=ice` dal `/vendor/etc/fstab.lilac` → **device encryption disabilitata** (richiede **wipe/format di /data**).
@@ -25,18 +26,18 @@ Rebuild da ROM **pristina** (`~/Downloads/lineage-22`) su macOS con debugfs Home
 2. **Wipe → Format Data** (obbligatorio: encryption disabilitata; azzera anche lo stato sporco del primo boot v1).
 3. `adb sideload lineage-...-v2.zip` (flasha system+vendor+boot).
 4. Primo boot: parte **LineageSetupWizard** → completa il setup (imposta `device_provisioned`) → Settings e le altre app si aprono. Nessuna bootanimation (schermo nero in boot = atteso).
-5. Apri **KernelSU-Next**: ora si avvia. ⚠️ Se dà "manager non autorizzato" è il problema di firma del kernel (vedi §2), non il crash risolto qui.
+5. Installa l'APK del manager da `/system/etc/ksu/` col file manager, poi aprilo: deve mostrare **"In esecuzione — BUILT-IN (LEGACY)"**, hook **Kprobes**. Non aggiornarlo alla v3.3.0 (pretende driver >= 33188).
 
 ### Toolchain v2 (macOS)
-`TOOLS/appliance_system_macos.py` (debloat+KSU+AlphaInventor+build.prop via debugfs brew) · `sdat2img.py`/`img2simg.py`/`img2sdat.py` · `brotli`/`e2fsprogs` Homebrew. Immagini intermedie in `EXTRACTED/` (gitignored).
+`TOOLS/rom_build.py` (orchestratore) + `TOOLS/appliance_system.py` (debloat+KSU+AlphaInventor+build.prop) + `TOOLS/rom_toolchain.py` (binari e primitive debugfs per OS) · `sdat2img.py`/`img2simg.py`/`img2sdat.py` · `brotli`/`e2fsprogs`. Immagini intermedie in `EXTRACTED/` (gitignored).
 
 ---
 
 
 **Dispositivo:** Sony Xperia XZ1 Compact (`lilac`) · Android 15 / SDK 35 · kernel **4.4.302-JustinLin099** (msm8998, 2SI, non-GKI) con **KernelSU-Next integrato**
 **Sorgente:** `lineage-22.2-20260427-UNOFFICIAL-lilac-KSU.zip` (build justinlin099, variante KSU, firmata)
-**Pacchetto prodotto:** `C:\xz\lineage-22.2-20260427-lilac-appliance-KSU-debloat.zip` — **~906,6 MB** · non firmato · `adb sideload`
-**Modulo:** `C:\xz\appliance_tweaks-ksu.zip` (+ copia in `A:\xz`) · **Script/tool:** `A:\xz\TOOLS\`
+**Pacchetto prodotto:** `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v3.zip` — **879.175.225 B (~838 MB)** · non firmato · `adb sideload`
+**Modulo:** `appliance_tweaks-ksu.zip` (root progetto, da `TOOLS/build_module.py`) · **Script/tool:** `TOOLS/`
 **Funzioni mantenute:** foto · SMS · chiamate · Bluetooth · NFC · diagnostica remota · hotspot · XperiaParts. Nessun GApps.
 
 > Unita': **MB decimali** (byte ÷ 1.000.000).
@@ -44,30 +45,29 @@ Rebuild da ROM **pristina** (`~/Downloads/lineage-22`) su macOS con debugfs Home
 ---
 
 ## 1. Processo di build (unico)
-Il pacchetto si produce con un solo processo: `bash A:\xz\TOOLS\BUILD_ROM.sh <zip-sorgente>`. In sequenza: estrazione OTA → `brotli -d` + `sdat2img` → **debloat completo** (`debloat.py`, unica passata) → `e2fsck -fyD` → `apply_buildprop.py` → pre-install Manager KSU (`install_sysapp.py`) → `resize2fs -M` → `img2simg`/`img2sdat`/`brotli` → assemblaggio zip (`assemble_zip.sh`). Boot e vendor non vengono modificati.
+Il pacchetto si produce con un solo comando, uguale su entrambi gli OS: `bash TOOLS/build-rom.sh <zip-sorgente>` (macOS) oppure `TOOLS\build-rom.cmd <zip-sorgente>` (Windows). In sequenza: estrazione OTA → `brotli -d` + `sdat2img` → **debloat completo** (unica passata) → APK del manager KSU in `/system/etc/ksu/` + AlphaInventor + `build.prop` → FBE off in `fstab.lilac` → `e2fsck -fyD` → `resize2fs -M` → `img2simg`/`img2sdat`/`brotli` → staging + zip. Il boot non viene modificato.
 
 ## 2. Root — KernelSU-Next
-Root fornito da **KernelSU-Next integrato nel kernel** della sorgente. Il `boot.img` viene flashato invariato (nessun Magisk). Il **Manager KernelSU-Next v3.3.0** e' pre-installato come app di sistema in `/system/app/KernelSUNext/` (mode 0644, label `u:object_r:system_file:s0`) ed e' presente al primo avvio anche con `/data` azzerato; l'APK e' incluso anche nella root dello zip.
-⚠️ Il Manager funziona se il kernel usa la firma manager ufficiale KernelSU-Next; in caso di "manager non autorizzato" serve la versione con cui e' stato compilato il kernel. Magisk non e' usato (root alternativo isolato in `TOOLS\MAGISK\`, solo per boot senza KSU).
+**La ROM ha gia' il root perche' il driver KernelSU-Next e' compilato dentro il kernel della sorgente.** La variante `-KSU` di justinlin099 e' costruita integrando il driver nell'albero del kernel (`drivers/kernelsu/`), non caricandolo a runtime e non patchando il `boot.img`: verificato con `grep -a` sul kernel decompresso (simboli `drivers/kernelsu/{hook,infra,policy}/*.c`, `/data/adb/ksud`, tag `v3.2.0-legacy`, versione **33132**, hook via **Kprobes**). Il `boot.img` si flasha quindi **invariato**: non c'e' niente da patchare, e su un kernel non-GKI il driver non sarebbe comunque aggiungibile a un boot prebuilt — va integrato nei sorgenti e ricompilato.
+Quello che manca al primo avvio non e' il root ma la **UI di gestione**: il Manager (app) che parla col driver e amministra l'allowlist per-app. La sua firma e' quella **ufficiale** KernelSU-Next (cert 998 B, sha256 `79e5901…` = default upstream), quindi nessun problema di autorizzazione.
+Il Manager **non e' pre-installato**: l'APK sta in `/system/etc/ksu/` e va installato a mano al primo boot. Il driver cerca il manager solo in `/data/app` (`search_manager("/data/app", 2)`), quindi un manager in `/system/app` non viene mai riconosciuto — l'app segnala "i kernel non-GKI non sono supportati" — e con versionCode maggiore fa anche rollback dell'installazione utente al reboot. Versione **obbligatoria v3.2.0 (33129)**: la v3.3.0 pretende driver >= 33188.
+⚠️ `ksud` non e' nel ramdisk del boot.img: il root per-app funziona, il **mount dei moduli KSU no**.
 
 ## 3. Componenti del pacchetto
 | File | Dimensione | Ruolo |
 |---|--:|---|
-| `system.new.dat.br` | ~686,6 MB | system debloatato (brotli) |
+| `system.new.dat.br` | 698.598.190 B (~666 MB) | system debloatato (brotli), include `/system/etc/ksu/KernelSU_Next_v3.2.0_33129-release.apk` |
 | `vendor.new.dat.br` | 160,7 MB | vendor invariato |
 | `boot.img` | 18,6 MB | boot KernelSU invariato |
-| `twrp.img` | 35,2 MB | TWRP 3.7.0 → FOTAKernel |
-| `KernelSU-Next-v3.3.0.apk` | 10,2 MB | Manager root |
-| `appliance_tweaks-ksu.zip` | <0,1 MB | modulo animazioni/provisioning |
-| **`.zip` totale** | **~906,6 MB** | |
+| **`.zip` totale** | **879.175.225 B (~838 MB)** | |
 
-Non incluso: `recovery.img` stock (la ROM non lo re-flasha; l'updater-script scrive TWRP su FOTAKernel, che resta permanente).
+Non incluso: `recovery.img` stock (la ROM non lo re-flasha) e `twrp.img` (l'updater-script di questo pacchetto flasha solo system+vendor+boot; la TWRP va scritta a parte su FOTAKernel, dove resta permanente).
 
 ## 4. Dimensioni e risparmio
 | Elemento | Sorgente | Appliance | Δ |
 |---|--:|--:|--:|
-| `system.new.dat.br` | 835,9 MB | ~686,6 MB | ~−149 MB |
-| `system.img` (raw ext4) | 5.242,9 MB | ~1.655 MB | ~−3.588 MB |
+| `system.new.dat.br` | 835,9 MB | 698,6 MB | −137,3 MB |
+| `system.img` (raw ext4) | 5.242,9 MB | 1.686,3 MB | −3.556,6 MB |
 | `vendor` | 160,7 MB | 160,7 MB | 0 |
 
 Rimozione in-place (debugfs): **671 file + 220 directory** (~339 MB nel filesystem), poi `resize2fs -M` compatta l'immagine.
@@ -96,7 +96,7 @@ ro.config.alarm_alert=Alarm_Beep_01.ogg
 Riscritto in-place preservando label SELinux (26 byte), mode 0600, uid/gid 0.
 
 ## 8. Animazioni disattivate
-Modulo `appliance_tweaks-ksu.zip` (`service.sh`): a ogni boot imposta `window/transition/animator_animation_scale=0` e `device_provisioned=1`/`user_setup_complete=1`. Formato Magisk, compatibile KernelSU-Next; da installare una volta dal Manager KSU.
+Modulo `appliance_tweaks-ksu.zip` (`service.sh`): a ogni boot imposta `window/transition/animator_animation_scale=0` e `device_provisioned=1`/`user_setup_complete=1`. Da installare una volta dal Manager KSU.
 
 ## 9. Non fattibili (limiti hardware/OTA)
 - **Undervolt −5%**: msm8998 usa CPR (voltaggio adattivo in hardware); il kernel non espone sysfs di voltaggio → richiederebbe ricompilare il kernel.
@@ -113,6 +113,5 @@ adb sideload lineage-22.2-20260427-lilac-appliance-KSU-debloat.zip
 Verifica: `adb shell su -c id` (uid=0, via KSU) · `pm list packages | grep -iE "jelly|gallery|deskclock|setupwizard"` (vuoto).
 
 ## 11. Note operative
-- Deliverable in `C:\xz` (area di lavoro cancellabile): spostarlo prima di eliminarla, oppure rigenerarlo con `BUILD_ROM.sh`.
-- Rigenerabile in un unico processo: `bash A:\xz\TOOLS\BUILD_ROM.sh <zip-sorgente>` (sorgente online: release justinlin099). Dettagli e caveat in `A:\xz\.claude\memory\`.
-- Recovery: TWRP 3.7.0_9-0 (ultima ufficiale per lilac). In `A:\xz` c'e' anche `twrp-3.6.2_12-0-20221002-lilac.img` (base Android 12, con decrypt FBE) come opzione da testare. Non esistono OrangeFox/PitchBlack per lilac.
+- Rigenerabile in un unico comando: `bash TOOLS/build-rom.sh <zip-sorgente>` / `TOOLS\build-rom.cmd <zip-sorgente>` (sorgente online: release justinlin099). Dettagli e caveat in `.claude/memory/`.
+- Recovery: nella root del progetto c'e' `twrp-3.7.1_12-0-20250728-lilac.img` (base Android 12), verificata avviabile da FOTAKernel (`product:twrp_lilac`, shell root). Si integra nello zip con `--twrp <img>`. Non esistono OrangeFox/PitchBlack per lilac.
