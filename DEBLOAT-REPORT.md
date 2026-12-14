@@ -1,4 +1,70 @@
-# Report — LineageOS 22.2 (lilac) → appliance hotspot · root KernelSU
+# Report: ROM appliance hotspot lilac, root KernelSU
+
+---
+## v5: LineageOS 23.2 (Android 16), autoconfigurata (build su Windows, 14/12/26)
+
+La v5 riparte dalla sorgente 23.2 e riprende quanto fatto nella v4: la base Android è diversa, quindi le liste e gli script sono riscritti sui percorsi della 23.2 invece di modificare lo zip v4.
+
+**Pacchetto prodotto:** `lineage-23.2-20261206-r2-lilac-appliance-KSU-debloat-v5.zip`, 1.045.377.312 byte, sha256 `722818598f5d3272f216c6bc882509277eabc812d1b9973853e7d73bfd148485`, non firmato, 15 membri, flash da TWRP, con l'`update-binary` di LineageOS 22.2 (`TOOLS/updater/`). Sorgente: cartella `lineage-23.2-20261206-r2-UNOFFICIAL-KSU-lilac` (Android 16, `userdebug`, kernel 4.4.302 con KernelSU-Next nel kernel), usata senza modificarla. Recovery inclusa e scritta su FOTAKernel: `twrp-3.7.1_12-0-20250728-lilac.img`, 39.071.744 byte, sha256 `260e8a41cd1e58d19b199bb0bf04aeef6ad63739dc31c8170f5bd474c0191a1a`.
+
+### Novità rispetto alla v4
+- **Root senza conferme sullo schermo**: `kernelsu.allow_shell=1` nella cmdline del `boot.img` (`TOOLS/boot_patch.py`, kernel e ramdisk invariati, id dell'header ricalcolato). Manager KernelSU-Next v3.4.2 in `/system/etc/ksu/`, installato dal servizio `appliance` a ogni avvio se manca, perchè il driver lo riconosce solo in `/data/app`.
+- **adb root anche via TCP 5555**: `ro.debuggable=1`, adb root di Lineage abilitato, `service.adb.root=1`, `persist.adb.tcp.port=5555`. Un firewall ammette la 5555 solo da `lo`, `tailscale0` e hotspot. Le chiavi adb restano obbligatorie.
+- **Servizio `appliance`** (root, `u:r:su:s0`): provisioning senza procedura guidata, impostazioni senza Google, animazioni a zero. Tiene l'hotspot acceso con l'helper `TetherCtl` (`TetheringManager`, perchè su Android 16 un AP avviato da fuori può restare senza DHCP nè NAT) sulla banda 2,4 GHz e senza spegnimento automatico. Accende i dati mobili e tiene un wakelock solo quando il telefono è in carica. SSID e password dell'hotspot si impostano in Impostazioni.
+- **Tailscale nativo**: `tailscaled` 1.106.5 Linux arm64 in `/system/etc/tailscale` come servizio init, in TUN con `--netfilter-mode=nodivert`. Lo script aggancia le catene di Tailscale e aggiunge la regola `pref 5100` per i pacchetti marcati, con ripiego automatico in userspace. App Tailscale e VpnDialogs tolte; l'URL di login si apre in Jelly.
+- **Gateway `imou-gw`**: subnet delle telecamere, go2rtc e curl; hotspot, adb e impostazioni passano ad `appliance`.
+- **Debloat aggiunto**: 8 orologi del lockscreen (`SystemUIClocks-*`) e procedura guidata (LineageSetupWizard con overlay e RRO). Componenti SO-02K: app MobileFeliCa, permessi e jar FeliCa, HAL NFC CXD, modulo `sony_carillon_nfc` con le sue righe in `modules.dep` e `modules.alias`, librerie e firmware CXD224x. Bootanimation, suoni tranne il default di ogni tipo, font tranne i 10 usati. AlphaInventor tolto.
+- **Restano**: fotocamera Sony completa con gli add-on, Jelly per il login, `LilacClockPluginsOverlay` (allowlist di XperiaParts).
+- **Cifratura di `/data` spenta** in `/etc/fstab.lilac` del vendor.
+- Note di licenza dei binari di terzi in `/system/etc/appliance/THIRD_PARTY_NOTICES.txt` e in `TOOLS/licenses/`.
+
+### Verifiche fatte
+- Misure: `system.img` dopo lo shrink 1.925.521.408 byte, `vendor.img` 469.487.616; `system.new.dat.br` 818.177.681, `vendor.new.dat.br` 167.423.112. Tolti da system 723 file e 208 cartelle, da vendor 8 file.
+- Andata e ritorno sullo zip finale con `sdat2img` e `debugfs`, tutto corrispondente:
+  - system: rimozioni e file tenuti; file aggiunti con modo, root:root ed etichetta `system_file`; hash degli asset; fine riga LF degli script; `build.prop` di system (0600) e di product; suoni; nessun dato personale nei file aggiunti.
+  - vendor: fstab senza `fileencryption`, file SO-02K assenti, `modules.dep` senza il modulo CXD e con quello NXP.
+  - boot e updater: cmdline e id del `boot.img`; `updater-script` con il flash di `twrp.img` su FOTAKernel.
+- Emulatore Android 16 QPR2 (`android-36.1` google_apis x86_64, con la stessa sepolicy di `su`), tutto riuscito:
+  - servizi in `u:r:su:s0`, `pm install` del manager, adb root via TCP;
+  - hotspot con `TetherCtl` in TetheredState e riacceso in automatico, firewall, wakelock;
+  - `tailscaled` in TUN da subnet router verso una telecamera simulata;
+  - Jelly sulla pagina di login;
+  - ripartenza automatica dopo il riavvio.
+- Telefono (G8441, TWRP 3.7.1_12):
+  - l'`update-binary` della 23.2 si interrompe sotto TWRP (`arc4random data MADV_WIPEONFORK failed`, `Updater process ended with signal: 6`): è linkato con la bionic di Android 16 e il kernel 4.4 della recovery non ha `MADV_WIPEONFORK`. Lo zip usa quello della 22.2, sostituito da `rom_build.py`; installazione in 97 s;
+  - avvio in 67 s; `kernelsu.allow_shell=1` nella cmdline, `adb shell` root, `ro.crypto.state=unsupported`; servizi `appliance`, `tailscaled` e `adb_root` attivi; manager KSU installato da solo; hotspot acceso; NFC NXP acceso;
+  - Tailscale in TUN raggiunge il control plane e apre il login in Jelly.
+
+### Flash
+TWRP (dalla release se il telefono non l'ha già), backup, Format Data (obbligatorio passando da un'altra ROM), `adb sideload`. Al primo avvio nessuna procedura guidata: SSID e password dell'hotspot in Impostazioni, login Tailscale da Jelly, `adb shell` già root.
+
+---
+## v4: gateway delle telecamere (LineageOS 22.2, build su Windows, 14/12/26)
+
+Il telefono fa da hotspot per due telecamere IP, da subnet router Tailscale verso la subnet fissa 192.168.69.0/24 e da server del live con go2rtc.
+
+**Pacchetto prodotto:** `lineage-22.2-20260427-lilac-appliance-KSU-debloat-v4.zip` (root progetto), 919.043.149 byte, sha256 `da16c39d6105c98b7a770e7c5400561daacfe45506acd1c895954d0908c5cce0`, non firmato, flash via TWRP. Sorgente: `lineage-22.2-20260427-UNOFFICIAL-lilac-KSU.zip`, sha256 `43e26eb435c5c0ce3f11ee744c9fb44d66c5ddab53eb60b7c7e45a44a36d5445`, in `EXTRACTED/ota/`.
+
+### Aggiunte rispetto alla v3
+- **VpnDialogs ripristinato** (`/system/priv-app/VpnDialogs`): è il consenso VPN che Tailscale chiede con `VpnService.prepare`; la sua voce in `privapp-permissions-platform.xml` c'è (controllata dalla build).
+- **Tailscale 1.106.5** (APK ufficiale universale, sha256 `ce73d191…98dfe`) come app di sistema in `/system/app/Tailscale/`: nessuna dipendenza da Google, librerie native non compresse e allineate (`extractNativeLibs=false`), quindi niente cartella `lib/`.
+- `/system/product/etc/sysconfig/imou-gw-power-save.xml`: Tailscale in `allow-in-power-save`.
+- **Servizio `imou-gw`** (`/system/etc/init/imou-gw.rc`): root, `seclabel u:r:su:s0` (transizione `init` → `su` ammessa solo su userdebug, e questa build lo è), avviato su `sys.boot_completed=1`, non oneshot così init lo riavvia se termina. Esegue `/system/etc/imou-gw/boot.sh`, che passa a `gateway.sh` (o alla versione aggiornata in `/data/adb/imou-gw/`).
+- `/system/etc/imou-gw/`: `boot.sh`, `gateway.sh`, modelli `gateway.env.example` e `go2rtc.yaml.example`, `bin/go2rtc` (v1.10.0 `linux_arm64`, sha256 `60cf1bd3…0b58`), `bin/curl` (8.24.0 musl aarch64, sha256 `da4d3e5d…7da4`).
+- Cosa fa `gateway.sh` a ogni avvio e in ciclo: NTP su `pool.ntp.org`, controllo del captive portal spento, localizzazione spenta (niente servizi Google), VPN sempre attiva su Tailscale, Tailscale esclusa da Doze; hotspot riacceso se spento; seconda subnet 192.168.69.1/24 con route nella tabella 97 e `ip rule` a priorità 9000; firewall delle telecamere in `oem_fwd` (spento finchè non si prova); go2rtc; adbd su TCP 5555; limite di carica se configurato.
+
+### Toolchain
+- Nuovo `TOOLS/imou_gateway.py` (passo 0: download con verifica sha256 in `EXTRACTED/assets`; passo 3b: controlli e scrittura con l'etichetta della cartella di destinazione); `rom_build.py --no-imou-gw` per costruire senza gateway.
+- **Bug corretto** in `rom_toolchain.write_file`: il workaround del `write` di e2fsprogs 1.44.5 chiamava `link N <dest>` invece di `link <N> <dest>`, quindi sotto Windows ogni file aggiunto restava senza voce di cartella e la build si fermava sull'APK del manager KSU.
+- Build su Windows con `--work C:\tmp\xz1\EXTRACTED\work`.
+
+### Verifiche fatte sul pacchetto
+- `system.img` dopo shrink 1.818.112.000 byte; `system.new.dat.br` 738.172.626; `vendor.new.dat.br` 159.929.955; `boot.img` identico alla sorgente; 14 membri.
+- Andata e ritorno: `system` decompresso dallo zip finale con `sdat2img`, poi `debugfs`: file del gateway, Tailscale, VpnDialogs e APK di KSU presenti, modi e `u:object_r:system_file:s0` corretti, `imou-gw.rc` integro, go2rtc con lo sha256 originale.
+
+### Flash
+- TWRP, `adb sideload`. La v3 aveva già la FBE spenta: senza Format Data `/data` dovrebbe restare (non verificato); con il Format Data si reinstalla il manager KSU da `/system/etc/ksu/`.
+- Dopo il primo avvio: configurazione in `/data/adb/imou-gw/`, login di Tailscale dal browser (la ROM non ha un browser: se ne installa uno come app utente solo per il login), etichetta e scadenza della chiave impostate dal pannello di Tailscale, subnet routing, riavvio.
 
 ---
 ## ⭐ v2 — Ricostruzione su macOS (23/07/26) · correzione crash
@@ -73,7 +139,7 @@ Non incluso: `recovery.img` stock (la ROM non lo re-flasha) e `twrp.img` (l'upda
 Rimozione in-place (debugfs): **671 file + 220 directory** (~339 MB nel filesystem), poi `resize2fs -M` compatta l'immagine.
 
 ## 5. Cosa viene rimosso (insieme unico)
-- **App (59)**: fotogallery/orologio/calendario/calcolatrice/registratore/lettore musicale (Gallery2, DeskClock, Etar, ExactCalculator, Camelot, Recorder, Twelve, Backgrounds, Glimpse, PhotoTable, LocalContactsBackup), stampa (PrintSpooler, PrintRecommendationService, BuiltInPrintService), backup/enterprise (Seedvault, LocalTransport, SharedStorageBackup, ManagedProvisioning, dpmserviceapp, BackupRestoreConfirmation), wallpaper/temi (LiveWallpapersPicker, WallpaperBackup, ThemePicker, ThemesStub, CustomizationSelector, Backgrounds), Jelly (browser), Contacts (UI), SetupWizard, EmergencyInfo/CellBroadcastLegacyApp, StorageManager, SettingsIntelligence, AccessibilityMenu, AudioFX, FlipFlap, QuickAccessWallet, AvatarPicker, DeviceAsWebcam, DynamicSystemInstallationService, CalendarProvider, CallLogBackup, Stk/SimAppDialog, BasicDreams, BluetoothMidiService, BookmarkProvider, EasterEgg, HTMLViewer, Updater, Profiles, embms, CertInstaller, CompanionDeviceManager, DownloadProviderUi, UserDictionaryProvider, VpnDialogs, E2eeContactKeysProvider, StatementService, ONS.
+- **App (59)**: fotogallery/orologio/calendario/calcolatrice/registratore/lettore musicale (Gallery2, DeskClock, Etar, ExactCalculator, Camelot, Recorder, Twelve, Backgrounds, Glimpse, PhotoTable, LocalContactsBackup), stampa (PrintSpooler, PrintRecommendationService, BuiltInPrintService), backup/enterprise (Seedvault, LocalTransport, SharedStorageBackup, ManagedProvisioning, dpmserviceapp, BackupRestoreConfirmation), wallpaper/temi (LiveWallpapersPicker, WallpaperBackup, ThemePicker, ThemesStub, CustomizationSelector, Backgrounds), Jelly (browser), Contacts (UI), SetupWizard, EmergencyInfo/CellBroadcastLegacyApp, StorageManager, SettingsIntelligence, AccessibilityMenu, AudioFX, FlipFlap, QuickAccessWallet, AvatarPicker, DeviceAsWebcam, DynamicSystemInstallationService, CalendarProvider, CallLogBackup, Stk/SimAppDialog, BasicDreams, BluetoothMidiService, BookmarkProvider, EasterEgg, HTMLViewer, Updater, Profiles, embms, CertInstaller, CompanionDeviceManager, DownloadProviderUi, UserDictionaryProvider, E2eeContactKeysProvider, StatementService, ONS. VpnDialogs, rimosso fino alla v3, è ripristinato nella v4.
 - **Overlay (temi/icone/font/trasparenze/cutout + RRO orfani)**: 24× IconPack, 7× IconShape, 5× DisplayCutoutEmulation, Font Lato/Rubik/NotoSerifSource, LineageBlackTheme, TransparentNavigationBar, NotesRoleEnabled, YoshinoSetupWizardOverlay, RRO delle app rimosse.
 - **Font**: si mantengono 10 sans standard (Roboto-Regular, RobotoFlex-Regular, RobotoStatic-Regular, DroidSans, DroidSans-Bold, DroidSansMono, AndroidClock, NotoColorEmoji, NotoSansSymbols-Regular-Subsetted + Subsetted2); rimossi CJK/serif/script non-latini.
 - **Audio**: un file per tipo (ringtone `Orion.ogg`, notifica `pixiedust.ogg`, sveglia `Alarm_Beep_01.ogg`); mantenuti gli effetti UI. **Nessuna bootanimation** (rimosse `bootanimation.zip` e `bootanimation-dark.zip`).

@@ -1,4 +1,5 @@
 **/EXTRACTED
 **/__pycache__/
 lineage-*.zip
+lineage-*/
 .DS_Store

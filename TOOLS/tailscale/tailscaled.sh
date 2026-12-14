@@ -1,0 +1,260 @@
+#!/system/bin/sh
+# Avvio e sorveglianza di tailscaled, lanciato da init come root nel dominio su (tailscaled.rc).
+# Il binario Linux non conosce Android: questo script gli fornisce device TUN, resolver e
+# certificati, la regola di routing per il suo traffico e gli agganci netfilter del subnet router,
+# poi gestisce login e preferenze. Se lo script termina, init lo riavvia insieme al demone.
+
+SYSTEM_DIR=/system/etc/tailscale
+STATE_DIR=/data/adb/tailscale
+CONFIG_FILE="$STATE_DIR/tailscale.env"
+SOCKET="$STATE_DIR/tailscaled.sock"
+LOG_FILE="$STATE_DIR/service.log"
+DAEMON_LOG="$STATE_DIR/tailscaled.log"
+FALLBACK_FILE="$STATE_DIR/userspace-fallback"
+TUN_NAME=tailscale0
+# Marca che tailscaled mette sui propri socket (SO_MARK): le sue regole la mandano alla tabella
+# main, vuota su Android, quindi la regola 5100 la porta alla tabella della rete di default.
+BYPASS_PRIORITY=5100
+BYPASS_MARK=0x80000/0xff0000
+JELLY_PACKAGE=org.lineageos.jelly
+LOOP_SECONDS=10
+
+. /system/etc/appliance/common.sh
+
+set_defaults() {
+    TS_TUN=auto
+    TS_HOSTNAME=xz1c-gateway
+    TS_ADVERTISE_ROUTES=192.168.69.0/24
+    TS_ACCEPT_ROUTES=false
+    TS_EXTRA_ARGS=
+    TS_AUTHKEY_FILE="$STATE_DIR/authkey"
+    TS_OPEN_LOGIN_URL=1
+    TS_PORT=41641
+    TS_PROXY_LISTEN=127.0.0.1:1055
+    TS_HEALTH_SECONDS=300
+}
+
+log_message() {
+    log_to "$LOG_FILE" "$@"
+}
+
+ts() {
+    "$SYSTEM_DIR/bin/tailscale" --socket="$SOCKET" "$@"
+}
+
+# Rilegge tailscale.env solo quando cambia; le preferenze si riapplicano al giro successivo.
+load_config() {
+    signature=$(cksum "$CONFIG_FILE" 2>/dev/null)
+    if [ -n "$config_loaded" ] && [ "$signature" = "$config_signature" ]; then
+        return
+    fi
+    config_loaded=1
+    config_signature=$signature
+    set_defaults
+    if [ -f "$CONFIG_FILE" ]; then
+        . "$CONFIG_FILE"
+    fi
+    applied_prefs=
+    authkey_tried=
+    log_message "configurazione caricata"
+}
+
+# Preferenze comuni a "tailscale up" e "tailscale set".
+pref_flags() {
+    netfilter_flag=
+    if [ "$mode" = tun ]; then
+        # nodivert: tailscaled crea ts-forward e ts-postrouting ma non aggancia INPUT, dove la sua
+        # regola sui 100.64.0.0/10 scarterebbe il traffico delle reti mobili in CGNAT.
+        netfilter_flag=--netfilter-mode=nodivert
+    fi
+    echo "--hostname=$TS_HOSTNAME --advertise-routes=$TS_ADVERTISE_ROUTES --accept-dns=false" \
+        "--accept-routes=$TS_ACCEPT_ROUTES --snat-subnet-routes=true $netfilter_flag $TS_EXTRA_ARGS"
+}
+
+status_field() {
+    ts status --json 2>/dev/null | sed -n "s/^ *\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# Regola di priorità 5100 per IPv4 e IPv6 verso la tabella che il kernel usa per il traffico
+# senza marca del sistema, cioè la rete di default; si aggiorna quando la rete cambia.
+ensure_bypass_rule() {
+    for family in 4 6; do
+        if [ "$family" = 4 ]; then
+            probe=1.1.1.1
+        else
+            probe=2606:4700:4700::1111
+        fi
+        table=$(ip -"$family" route get "$probe" 2>/dev/null | sed -n 's/.* table \([^ ]*\).*/\1/p' | head -n 1)
+        current=$(ip -"$family" rule show 2>/dev/null \
+            | sed -n "s/^$BYPASS_PRIORITY:.* lookup \([^ ]*\).*/\1/p" | head -n 1)
+        if [ "$table" = "$current" ]; then
+            continue
+        fi
+        while ip -"$family" rule del pref "$BYPASS_PRIORITY" 2>/dev/null; do :; done
+        if [ -n "$table" ]; then
+            ip -"$family" rule add pref "$BYPASS_PRIORITY" fwmark "$BYPASS_MARK" lookup "$table" \
+                && log_message "regola $BYPASS_PRIORITY IPv$family verso la tabella $table"
+        fi
+    done
+}
+
+# Aggancia in testa alla catena una catena di tailscaled, se questa esiste già; netd non la
+# ripristina dopo un proprio riavvio, quindi si controlla a ogni giro.
+ensure_hook() {
+    tool=$1
+    table=$2
+    chain=$3
+    target=$4
+    if ! $tool -w -t "$table" -nL "$target" >/dev/null 2>&1; then
+        return
+    fi
+    if [ "$($tool -w -t "$table" -S "$chain" 2>/dev/null | sed -n 2p)" = "-A $chain -j $target" ]; then
+        return
+    fi
+    while $tool -w -t "$table" -D "$chain" -j "$target" 2>/dev/null; do :; done
+    $tool -w -t "$table" -I "$chain" 1 -j "$target" && log_message "aggancio $tool $table/$chain -> $target"
+}
+
+ensure_netfilter_hooks() {
+    ensure_hook iptables filter FORWARD ts-forward
+    ensure_hook ip6tables filter FORWARD ts-forward
+    ensure_hook iptables nat POSTROUTING ts-postrouting
+}
+
+# Inoltro IPv4 per il subnet router: tailscaled non lo attiva da sè su Linux generico.
+ensure_ip_forward() {
+    if [ -n "$TS_ADVERTISE_ROUTES" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" != 1 ]; then
+        echo 1 > /proc/sys/net/ipv4/ip_forward
+        log_message "ip_forward attivato"
+    fi
+}
+
+# Login: auth key da file se presente, altrimenti "tailscale up" in attesa e URL di login aperto
+# una volta in Jelly, a configurazione iniziale completata.
+handle_login() {
+    if [ -s "$TS_AUTHKEY_FILE" ]; then
+        if [ -z "$authkey_tried" ]; then
+            authkey_tried=1
+            result=$(ts up --auth-key="file:$TS_AUTHKEY_FILE" $(pref_flags) --timeout=60s 2>&1 | tail -n 3)
+            log_message "login con auth key: $(echo "$result" | tr '\n' ' ')"
+        fi
+        return
+    fi
+    if [ -z "$login_pid" ] || ! kill -0 "$login_pid" 2>/dev/null; then
+        ts up $(pref_flags) >> "$LOG_FILE" 2>&1 &
+        login_pid=$!
+    fi
+    url=$(status_field AuthURL)
+    if [ -z "$url" ] || [ "$url" = "$last_url" ]; then
+        return
+    fi
+    last_url=$url
+    log_message "login richiesto: $url"
+    if [ "$TS_OPEN_LOGIN_URL" = 1 ] && [ "$(settings get secure user_setup_complete)" = 1 ]; then
+        am start -a android.intent.action.VIEW -d "$url" -p "$JELLY_PACKAGE" >/dev/null 2>&1 \
+            && log_message "URL di login aperto in Jelly"
+    fi
+}
+
+apply_prefs_if_changed() {
+    wanted=$(pref_flags)
+    if [ "$wanted" = "$applied_prefs" ]; then
+        return
+    fi
+    result=$(ts set $wanted 2>&1)
+    log_message "preferenze: $wanted ${result:+($result)}"
+    applied_prefs=$wanted
+}
+
+# In auto, se con la rete presente il control plane non risponde entro TS_HEALTH_SECONDS, si
+# riparte in userspace-networking per l'avvio corrente: il subnet router funziona comunque.
+check_health() {
+    if [ "$TS_TUN" != auto ] || [ "$mode" != tun ] || [ -n "$healthy" ]; then
+        return
+    fi
+    if [ "$state" = Running ] || [ -n "$(status_field AuthURL)" ]; then
+        healthy=1
+        log_message "control plane raggiunto in TUN"
+        return
+    fi
+    now=$(date +%s)
+    if [ $((now - started_at)) -lt "$TS_HEALTH_SECONDS" ]; then
+        return
+    fi
+    if ! ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then
+        started_at=$now
+        return
+    fi
+    echo "$boot_id" > "$FALLBACK_FILE"
+    log_message "control plane irraggiungibile in TUN con la rete presente: riavvio in userspace-networking"
+    kill "$daemon_pid"
+    exit 1
+}
+
+rotate_daemon_log() {
+    if [ "$(stat -c %s "$DAEMON_LOG" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+        cp -f "$DAEMON_LOG" "$DAEMON_LOG.1"
+        : > "$DAEMON_LOG"
+    fi
+}
+
+mkdir -p "$STATE_DIR/tmp"
+chmod 700 "$STATE_DIR"
+cp -f "$SYSTEM_DIR/tailscale.env.example" "$STATE_DIR/tailscale.env.example"
+if [ ! -f "$CONFIG_FILE" ]; then
+    cp "$SYSTEM_DIR/tailscale.env.example" "$CONFIG_FILE"
+fi
+chmod 600 "$STATE_DIR"/tailscale.env*
+load_config
+
+export HOME="$STATE_DIR"
+export TMPDIR="$STATE_DIR/tmp"
+export SSL_CERT_DIR=/system/etc/security/cacerts
+export TS_DEBUG_FIREWALL_MODE=iptables
+
+boot_id=$(cat /proc/sys/kernel/random/boot_id)
+mode=tun
+if [ "$TS_TUN" = userspace ]; then
+    mode=userspace
+elif [ "$TS_TUN" = auto ] && [ "$(cat "$FALLBACK_FILE" 2>/dev/null)" = "$boot_id" ]; then
+    mode=userspace
+fi
+
+rotate_daemon_log
+if [ "$mode" = tun ]; then
+    # wireguard-go apre solo /dev/net/tun, Android crea /dev/tun.
+    if [ ! -e /dev/net/tun ]; then
+        mkdir -p /dev/net
+        ln -s /dev/tun /dev/net/tun
+    fi
+    "$SYSTEM_DIR/bin/tailscaled" --statedir="$STATE_DIR" --socket="$SOCKET" --tun="$TUN_NAME" \
+        --port="$TS_PORT" --no-logs-no-support >> "$DAEMON_LOG" 2>&1 &
+else
+    "$SYSTEM_DIR/bin/tailscaled" --statedir="$STATE_DIR" --socket="$SOCKET" --tun=userspace-networking \
+        --socks5-server="$TS_PROXY_LISTEN" --outbound-http-proxy-listen="$TS_PROXY_LISTEN" \
+        --port="$TS_PORT" --no-logs-no-support >> "$DAEMON_LOG" 2>&1 &
+fi
+daemon_pid=$!
+started_at=$(date +%s)
+log_message "tailscaled avviato in modalità $mode (pid $daemon_pid, contesto $(cat /proc/self/attr/current 2>/dev/null))"
+
+while true; do
+    if ! kill -0 "$daemon_pid" 2>/dev/null; then
+        log_message "tailscaled terminato: lo script esce e init lo riavvia"
+        exit 1
+    fi
+    load_config
+    if [ "$mode" = tun ]; then
+        ensure_bypass_rule
+        ensure_netfilter_hooks
+    fi
+    ensure_ip_forward
+    state=$(status_field BackendState)
+    case "$state" in
+        NeedsLogin) handle_login ;;
+        Running) apply_prefs_if_changed ;;
+    esac
+    check_health
+    rotate_daemon_log
+    sleep "$LOOP_SECONDS"
+done

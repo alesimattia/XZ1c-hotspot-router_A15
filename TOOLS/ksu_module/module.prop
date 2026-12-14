@@ -1,6 +1,0 @@
-id=appliance_tweaks
-name=Appliance Tweaks (hotspot debloat)
-version=v1.0
-versionCode=1
-author=Mattia Alesi
-description=Disabilita le animazioni di sistema e forza lo stato "provisioned" (nessun SetupWizard). Pensato per la ROM appliance-hotspot lilac.

@@ -32,7 +32,8 @@ CTX_SYSTEM = b"u:object_r:system_file:s0\x00"
 CTX_VENDOR_CONFIG = b"u:object_r:vendor_configs_file:s0\x00"
 
 _MAC_E2FS = "/opt/homebrew/opt/e2fsprogs/sbin"
-_WIN_BROTLI = r"C:\Program Files\Git\mingw64\bin\brotli.exe"
+_WIN_BROTLI = (r"C:\Program Files\Git\mingw64\bin\brotli.exe",
+               r"C:\Program Files\Git\ucrt64\bin\brotli.exe")
 
 
 class ToolchainError(RuntimeError):
@@ -62,7 +63,7 @@ class Toolchain:
                                           shutil.which("e2fsck"))
             self.resize2fs = _first_existing(os.path.join(bundle, "resize2fs.exe"),
                                              shutil.which("resize2fs"))
-            self.brotli = _first_existing(shutil.which("brotli"), _WIN_BROTLI)
+            self.brotli = _first_existing(shutil.which("brotli"), *_WIN_BROTLI)
         else:
             self.debugfs = _first_existing(f"{_MAC_E2FS}/debugfs", shutil.which("debugfs"))
             self.e2fsck = _first_existing(f"{_MAC_E2FS}/e2fsck", shutil.which("e2fsck"))
@@ -182,7 +183,9 @@ class Toolchain:
             m = re.search(r"Allocated inode:\s*(\d+)", r.stdout + r.stderr)
             if not m:
                 raise ToolchainError(f"write fallita per {dest}: {r.stdout.strip()} {r.stderr.strip()}")
-            self.dbg(img, f"link {m.group(1)} {dest}", write=True)
+            # debugfs indica un inode solo fra parentesi angolari: con il numero nudo
+            # cerca un file chiamato così e il link fallisce.
+            self.dbg(img, f"link <{m.group(1)}> {dest}", write=True)
             if not self.exists(img, dest):
                 raise ToolchainError(f"workaround link fallito per {dest}")
         cf = self.ctx_file(ctx)
@@ -197,6 +200,32 @@ class Toolchain:
         if not os.path.isfile(dest_local):
             raise ToolchainError(f"dump fallito per {path}")
         return dest_local
+
+    def context_of(self, img, path, default=CTX_SYSTEM):
+        """Etichetta SELinux NUL-terminata di un file o cartella dell'immagine: i file aggiunti
+        prendono quella della cartella che li ospita, o del file che sostituiscono."""
+        out = os.path.join(self.work, "ctx_read.bin")
+        if os.path.exists(out):
+            os.remove(out)
+        self.dbg(img, f"ea_get -f {self.local(out)} {path} security.selinux")
+        if not os.path.isfile(out) or os.path.getsize(out) == 0:
+            return default
+        value = open(out, "rb").read()
+        return value if value.endswith(b"\x00") else value + b"\x00"
+
+    def lf_copy(self, source, name):
+        """Copia di lavoro con fine riga LF: script e configurazioni girano nella shell di
+        Android anche quando il sorgente è stato salvato su Windows."""
+        data = open(source, "rb").read().replace(b"\r\n", b"\n")
+        local = os.path.join(self.work, f"lf_{name}")
+        with open(local, "wb") as fh:
+            fh.write(data)
+        return local
+
+    def mode_of(self, img, path, default="0100644"):
+        """Modo di un file esistente nella forma attesa da `sif mode` (per esempio 0100600)."""
+        match = re.search(r"Mode:\s+0?(\d{3,4})", self.dbg(img, f"stat {path}").stdout)
+        return f"0100{match.group(1)[-3:]}" if match else default
 
     # ------------------------------------------------------------ fs tools ---
     def fsck(self, img, rebuild_dirs=False):

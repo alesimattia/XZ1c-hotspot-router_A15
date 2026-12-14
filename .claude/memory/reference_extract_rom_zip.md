@@ -1,69 +1,31 @@
 ---
 name: reference-extract-rom-zip
-description: Procedura per ESTRARRE e ispezionare l'OTA .zip originale lilac (dat.br -> raw ext4, lettura senza mount via debugfs, boot.img/kernel/ramdisk, download di un singolo file da zip remoto via HTTP Range)
+description: Come ispezionare la sorgente lilac senza montarla: contenuto dell'OTA, dat.br in ext4, debugfs, boot.img con kernel, ramdisk e IKCONFIG, moduli capex, file da zip remoto con HTTP Range
 metadata:
   type: reference
 ---
 
-Come si apre e si ispeziona l'OTA sorgente. Per ricostruire il pacchetto vedi [[reference-build-rom-zip]]; quirk debugfs e contesti SELinux in [[reference-toolchain-debloat]]; dimensioni pristine in [[reference-rom-lilac-ksu]].
-
-**Regola di progetto: tutto l'estratto va in `EXTRACTED/`** (gitignored).
+Ricostruzione del pacchetto in [[reference-build-rom-zip]]; quirk di debugfs in [[reference-toolchain-debloat]]. Tutto l'estratto va in `EXTRACTED/` (escluso da git).
 
 ## Contenuto dell'OTA block-based
-```
-META-INF/com/google/android/{update-binary (2.357.944 B), updater-script}
-META-INF/com/android/{metadata, metadata.pb, otacert}
-install/bin/{backuptool.sh, backuptool.functions}
-system.new.dat.br   system.transfer.list   system.patch.dat   (patch.dat = vuoto)
-vendor.new.dat.br   vendor.transfer.list   vendor.patch.dat
-boot.img            recovery.img
-```
-`recovery.img` c'e' ma **l'updater-script non lo flasha** (solo system+vendor+boot) ⇒ si puo' ignorare.
+`META-INF/com/google/android/{update-binary,updater-script}`, `META-INF/com/android/{metadata,metadata.pb,otacert}`, `install/bin/{backuptool.sh,backuptool.functions}`, `{system,vendor}.{new.dat.br,transfer.list,patch.dat}`, `boot.img`, `recovery.img` (l'updater-script non lo flasha). Zip estraibile con `zipfile`; 7-Zip legge le immagini ext4 ma perde le label SELinux.
 
-## 1) Estrarre lo zip
-`unzip`/`zipfile` in `EXTRACTED/`. Su Windows **non** serve 7-Zip. ⚠️ 7z su `system.img` legge i nomi ma **PERDE xattr/label SELinux**: usarlo solo in lettura, mai per ricostruire.
+## dat.br → ext4
+`brotli -d` e poi `sdat2img.py <transfer.list> <dat> <img>`; `transfer.list` versione 4.
 
-## 2) .dat.br → immagine raw ext4
-```bash
-brotli -d -o system.new.dat system.new.dat.br
-python3 TOOLS/sdat2img.py system.transfer.list system.new.dat EXTRACTED/system.img
-```
-Idem per `vendor`. `transfer.list` v4. Attese: `system.img` raw ~4,9-5,2 GB (molta area libera), `vendor.img` ~1,5-1,6 GB.
+## Lettura senza montare
+debugfs in sola lettura (`ls -l -p`, `stat`, `dump`, `ea_get <file> security.selinux`). Spazio reale da `tune2fs -l` (Free blocks): `df` in TWRP sovrastima. Per molti file conviene un solo processo Python che chiama debugfs con stdin chiuso e legge `stdout` in bytes: i cicli di Git Bash con un debugfs per file falliscono per errori di fork. Un elenco completo con modo e dimensione (`<img>.lst`) si ottiene camminando `ls -l -p` in ricorsione.
 
-## 3) Leggere l'immagine SENZA montarla
-macOS non monta ext4 (e su Windows nemmeno): si usa **debugfs** in sola lettura.
-```bash
-D=/opt/homebrew/opt/e2fsprogs/sbin/debugfs        # Windows: TOOLS/e2fsprogs/debugfs.exe
-$D -R "ls -l -p /system/app"      EXTRACTED/system.img
-$D -R "stat /system/build.prop"   EXTRACTED/system.img
-$D -R "dump /system/build.prop /tmp/build.prop" EXTRACTED/system.img   # dump, NON cat, sui binari
-$D -R "ea_get /system/build.prop security.selinux" EXTRACTED/system.img
-```
-- `ls -l -p` → `/inode/mode/uid/gid/name/size/`; nome = 6° campo; mode `04*`=dir, `10*`=file, `12*`=symlink.
-- Spazio reale: **`dumpe2fs -h` / `tune2fs -l` → "Free blocks"** (× 4096). `df` in TWRP **mente** (mostrava 21 MB con soli 1730 blocchi = ~7 MB liberi).
-- In alternativa `TOOLS/rom_toolchain.py` espone le stesse primitive da python (`exists`, `ls_entries`, `walk`, `read_file`), gia' cross-platform.
+## boot.img
+- `parse_bootimg.py` (header, offset, cmdline), `extract_ramdisk.py` (kernel e ramdisk), `cpio_extract.py`. Header v0, kernel gzip.
+- Configurazione del kernel: blob gzip fra i marcatori `IKCFG_ST` e `IKCFG_ED` nel kernel decompresso.
+- Marcatori del driver KernelSU e parametri dei moduli (`kernelsu.allow_shell`) con `grep -a` sul kernel decompresso.
 
-## 4) boot.img → kernel e ramdisk
-```bash
-python3 TOOLS/parse_bootimg.py EXTRACTED/stage/boot.img          # header, offset, sha1, cmdline
-python3 TOOLS/extract_ramdisk.py boot.img /tmp/b                 # -> /tmp/b.kernel  /tmp/b.ramdisk.gz
-gunzip -c /tmp/b.ramdisk.gz > /tmp/rd.cpio
-python3 TOOLS/cpio_extract.py /tmp/rd.cpio /tmp/rd               # cpio newc (magic 070701)
-```
-- Layout header v0: kernel a offset `page_size` (4096), ramdisk a `4096 + align(kernel_size, 4096)`.
-- Il kernel lilac e' **gzip**: `gunzip -c` lo apre (44,7 MB decompressi). Non serve nessun tool esterno di unpack del boot.
-- Ramdisk lilac (2SI): solo `init` (4 MB = init second stage), `second_stage_resources`, e dir vuote. **Nessun `ksud`**.
+## Moduli mainline (apex compressi)
+`/system/apex/<modulo>.capex` è uno zip che contiene `original_apex`, a sua volta uno zip con `apex_payload.img` ext4 non compresso: le stringhe dei dex e dei binari si cercano in memoria sul payload senza estrarlo (usato per Tethering e adbd).
 
-## 5) Cercare marker nel kernel: `grep -a`, MAI `strings`
-`grep -aoiE "kernelsu|ksu"` sul kernel decompresso. `strings|grep` ha dato **falso negativo** (0 match) dove `grep -a` trovava 294 occorrenze. Utile anche per i path dei sorgenti compilati (`drivers/kernelsu/hook/setuid_hook.c` ecc.) e per il tag di versione (`v3.2.0-legacy`).
+## Dex e manifest
+I dex dentro gli APK e i jar si leggono in memoria con `zipfile`; i manifest binari hanno lo string pool all'inizio (chunk 0x0001), utile per pacchetti e librerie richieste.
 
-## 6) Prendere UN solo file da uno zip remoto (senza scaricare 1 GB)
-Le release GitHub supportano `Range`. Usato per confrontare il `boot.img` della build 20260510 scaricando 16 MB invece di 1 GB:
-1. `HEAD` → `Content-Length`.
-2. Range sugli ultimi ~64 KB → cerca `PK\x05\x06` (EOCD); offset della central directory a `+16`, dimensione a `+12`.
-3. Range sulla central directory → per ogni voce (`PK\x01\x02`): metodo a `+10`, compressed size `+20`, nome a `+46`, **offset del local header a `+42`**.
-4. Range sul local header → `name_len` a `+26`, `extra_len` a `+28`; i dati iniziano a `lho + 30 + name_len + extra_len`.
-5. `zlib.decompress(data, -15)` per il deflate raw.
-
-## 7) Rebuild
-Le modifiche si fanno **in-place con debugfs** sull'immagine raw (preserva perms/uid/gid/caps/label ⇒ nessun rebuild dell'ext4, nessun bootloop da relabel), poi si ripacchettizza: vedi [[reference-build-rom-zip]].
+## Un solo file da uno zip remoto
+Con `Range`: EOCD negli ultimi 64 KB (offset e dimensione della central directory), voce della central directory (metodo, dimensione compressa, offset del local header), local header (`name_len`, `extra_len`), poi `zlib.decompress(data, -15)`.

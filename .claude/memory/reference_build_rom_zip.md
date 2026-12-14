@@ -1,58 +1,52 @@
 ---
 name: reference-build-rom-zip
-description: Procedura per PRODURRE l'OTA .zip appliance lilac (entry point macOS/Windows, fasi, vincoli d'ordine, output attesi, errori tipici)
+description: Procedura per produrre lo zip della ROM appliance lilac dalla sorgente 23.2 (comando, opzioni, fasi, vincoli d'ordine, flash e primo avvio, errori tipici)
 metadata:
   type: reference
 ---
 
-Come si costruisce il pacchetto `.zip` appliance-hotspot lilac. Struttura degli script e quirk debugfs in [[reference-toolchain-debloat]]; per estrarre/ispezionare il sorgente vedi [[reference-extract-rom-zip]].
+Struttura degli script in [[reference-toolchain-debloat]]; ispezione della sorgente in [[reference-extract-rom-zip]].
 
-## Comando (un solo passo)
-```bash
-bash TOOLS/build-rom.sh <ota-sorgente.zip>          # macOS
-TOOLS\build-rom.cmd     <ota-sorgente.zip>          # Windows
-```
-Flag: `-o <zip>` · `--twrp <img>` (aggiunge `twrp.img` + flash su FOTAKernel nell'updater-script; **default off**) · `--repack-only` (riparte dalle `EXTRACTED/*.img` esistenti, salta unzip/debloat) · `--parts system,vendor` · `--no-vendor-edit` (lascia la FBE attiva) · `--dry-run` (enumera le rimozioni) · `--work <dir>`.
+## Comando
+`TOOLS\build-rom.cmd <sorgente>` (Windows) o `bash TOOLS/build-rom.sh <sorgente>` (macOS); da Git Bash anche `python TOOLS/rom_build.py <sorgente>`. La sorgente è lo zip OTA della variante KSU o la sua cartella estratta (usata così com'è, mai modificata).
+Opzioni: `-o <zip>`, `--twrp <img>` (aggiunge `twrp.img` e il suo flash su FOTAKernel nell'updater-script), `--no-boot-patch` (boot invariato), `--no-imou-gw`, `--work <dir>`, `--dry-run`, `--repack-only`. Solo per diagnosi: `--fbe-variant` (anche `<nome>-fbe.zip` con la cifratura di serie) e `--no-vendor-edit` (cifratura di serie nello zip principale); la ROM pubblicata ha la cifratura di `/data` spenta per requisito.
 
 ## Prerequisiti
-- OTA sorgente = **variante KSU** di justinlin099 (`lineage-22.2-...-lilac-KSU.zip`, 1.043.052.896 B). Non la variante liscia: il root sta nel kernel.
-- `TOOLS/KernelSU_Next_v3.2.0_33129-release.apk` (versione **vincolata**, vedi [[project-root-ksu-lilac]]).
-- `com.alphainventor.filemanager_3.8.2-2103082_minAPI21(nodpi)_apkmirror.com.apk` nella root del progetto (nome esatto, parentesi incluse).
-- macOS `brew install e2fsprogs brotli`; Windows bundle `TOOLS/e2fsprogs/` + `brotli.exe` di Git for Windows. **Niente 7-Zip**: zip/unzip via `zipfile`.
+- Rete per il primo download degli asset (tgz di Tailscale, go2rtc, curl) in `EXTRACTED/assets`; il manager KSU è committato in `TOOLS` e non si scarica. Un hash diverso ferma la build.
+- `TOOLS/tetherctl/tetherctl.dex` presente (committato; si rifà con `build_tetherctl.py`), testi in `TOOLS/licenses/`.
+- Spazio nella cartella di lavoro: le immagini raw sono circa 5,2 GB (system) e 1,6 GB (vendor), più i dat temporanei.
 
-## Fasi (`rom_build.py`; i comandi equivalenti a mano, per debug)
-1. **unzip** del sorgente in `<work>/src` (solo `META-INF/`, `install/`, i 4 file dat/transfer, `boot.img`).
-2. **`brotli -d -o <part>.new.dat <part>.new.dat.br`**
-3. **`python3 TOOLS/sdat2img.py <part>.transfer.list <part>.new.dat EXTRACTED/<part>.img`** → raw ext4.
-4. **edit** (`appliance_system.py`): debloat + APK manager in `/system/etc/ksu/` + AlphaInventor in `/system/app/AlphaFileManager` + `build.prop` (0600) + FBE off in `/vendor/etc/fstab.lilac`.
-5. **`e2fsck -fyD`** (il `-D` e' OBBLIGATORIO dopo le rimozioni batch: purga i dirent con inode 0) → **`resize2fs -M`** → `e2fsck -fy`.
-6. **`python3 TOOLS/img2simg.py <raw> <sparse>`** poi **`python3 TOOLS/img2sdat.py <sparse> -o <out> -v 4 -p <system|vendor>`** poi **`brotli -q 9`**.
-7. **staging** in `EXTRACTED/stage` + zip **STORE**, non firmato.
+## Fasi di rom_build.py
+0. asset di terzi; 1. sorgente; 2. `brotli -d` e `sdat2img` in `EXTRACTED/{system,vendor}.img`;
+3. system: debloat, manager KSU, servizio appliance, `build.prop` di system e product (`appliance_system`), Tailscale (`tailscale_system`), gateway (`imou_gateway`);
+4. vendor: componenti SO-02K tolti (con le righe del modulo in `modules.dep` e `modules.alias`), copia per la variante, FBE spenta in `/etc/fstab.lilac`;
+5. `e2fsck -fyD`, `resize2fs -M`, `e2fsck -fy`; 6. `img2simg`, `img2sdat -v 4`, `brotli -q 9`;
+7. `boot.img` con `kernelsu.allow_shell=1`, `update-binary` sostituito con quello della 22.2 (`TOOLS/updater/`, verifica sha256), staging in `EXTRACTED/stage`, zip STORE non firmato (e la variante con il solo vendor diverso).
 
-## Vincoli d'ordine (violarli rompe il pacchetto)
-- `img2sdat` accetta **solo immagini sparse** (magic 0xED26FF3A) ⇒ `img2simg` prima, sempre.
-- `transfer.list` **versione 4** per lilac; `system.patch.dat`/`vendor.patch.dat` = **file vuoti** (devono esistere).
-- Le rimozioni vanno **prima** delle scritture nello stesso batch: `system.img` post-`resize2fs -M` ha ~7 MB liberi, aggiungere i 10 MB dell'APK funziona solo perche' i 14 MB del vecchio system-app sono stati liberati prima.
-- L'editing **non e' idempotente**: `assert_pristine()` blocca con "`/system/etc/ksu` esiste gia': immagine gia' processata". Se scatta, riparti dallo zip pristino (o usa `--repack-only` se volevi solo ripacchettizzare).
+## Output attesi con la sorgente 23.2 r2
+- Dry-run e build: 723 file e 208 cartelle tolti da system, 8 file da vendor, nessun `[skip] assente`.
+- `system.img` dopo lo shrink circa 1,93 GB, `vendor.img` circa 470 MB; `system.new.dat.br` circa 818 MB, `vendor.new.dat.br` circa 167 MB.
+- Zip di circa 1,05 GB con 15 membri: metadata, `update-binary`, `updater-script`, `install/bin/backuptool.*`, system e vendor (`new.dat.br`, `transfer.list`, `patch.dat`), `boot.img`, `twrp.img`.
+- Verifica di andata e ritorno: `sdat2img` dei dat dello zip, poi `debugfs` su file, hash, etichetta e modo. `debugfs stat` stampa solo i bit dei permessi (`Mode:  0644`), senza il tipo di file. `/system/build.prop` resta 0600 `system_file` come nella sorgente.
 
-## Output attesi (riferimento v3, 26/07/26)
-| Artefatto | Byte |
-|---|--:|
-| `system.img` dopo shrink | 1.686.315.008 |
-| `system.new.dat.br` | 698.598.190 |
-| `vendor.new.dat.br` | 159.637.002 (invariato) |
-| `boot.img` | 18.550.784 (invariato) |
-| zip finale | 879.175.225 |
-Membri dello zip: 14 file (`META-INF/…` 5, `install/bin/…` 2, 4 dat/transfer, 2 patch.dat vuoti, `boot.img`). `zipfile` non scrive le voci di directory ⇒ ~750 B in meno di un `zip -0`, contenuto identico.
+## Pubblicazione
+Release GitHub con due asset: lo zip principale e l'immagine TWRP, che serve alla prima installazione perchè lo zip si flasha da una recovery già presente. La variante `-fbe` non si pubblica; i binari stanno nella release o si scaricano, tranne il manager KSU e la TWRP, committati.
 
-## Dopo il flash
-TWRP → **Format Data** (obbligatorio: FBE disattivata) → `adb sideload <zip>` → primo boot: LineageSetupWizard imposta `device_provisioned` → **installare a mano l'APK del manager da `/system/etc/ksu/`** col file manager (deve risultare "In esecuzione — BUILT-IN (LEGACY)", hook Kprobes).
+## Vincoli
+- `img2sdat` accetta solo immagini sparse: `img2simg` prima. `transfer.list` versione 4; `*.patch.dat` vuoti ma presenti.
+- Rimozioni prima delle scritture: dopo `resize2fs -M` resta poco spazio libero.
+- L'editing non è idempotente: `assert_pristine()` rifiuta un'immagine con `/system/etc/ksu`, `/system/etc/appliance` o `/system/etc/tailscale`; si riparte dalla sorgente, oppure `--repack-only` per solo ripacchettizzare.
+- Il dry-run deve chiudere senza nessuna voce `[skip] assente`: una voce indica una lista non allineata alla sorgente.
+
+## Flash e primo avvio
+Recovery (TWRP), backup, Format Data (obbligatorio passando da un'altra ROM: chiavi di piattaforma diverse e FBE spenta), `adb sideload`. Se la ROM non si avvia si ripristina il backup TWRP. Al primo avvio nessuna procedura guidata: il servizio `appliance` imposta il provisioning, installa il manager KSU, abilita adb root anche via TCP, configura e accende l'hotspot e accende i dati; SSID e password dell'hotspot si impostano una volta in Impostazioni. Tailscale apre l'URL di login in Jelly. Root: `adb shell` è già root.
+- Sideload da TWRP 3.7.1_12: `adb shell twrp sideload` porta la recovery in stato `sideload`. Installazione circa 97 s; esito in `/tmp/recovery.log` (`script succeeded`, `RC=0`). Dopo il sideload la GUI di TWRP riparte da sola (`TWRP crashed; disabling MTP`): è innocuo e il kernel resta acceso. Avvio della ROM circa 67 s.
+- Dati mobili: `apns-conf.xml` della sorgente non copre tutti gli MVNO. Senza APN per l'MCC/MNC della SIM il log radio dà `NO_SUITABLE_DATA_PROFILE`; con un APN sbagliato `SETUP_DATA_CALL` risponde `SERVICE_OPTION_NOT_SUBSCRIBED (0x21)`. Rimedio da adb root: `content insert --uri content://telephony/carriers --bind name:s:.. --bind numeric:s:<mccmnc> --bind mcc:s:.. --bind mnc:s:.. --bind apn:s:.. --bind type:s:default,supl,ia --bind protocol:s:IPV4V6 --bind roaming_protocol:s:IPV4V6 --bind carrier_enabled:i:1`, poi `content insert --uri content://telephony/carriers/preferapn --bind apn_id:i:<_id>`, poi `svc data disable; svc data enable`. Il Format Data cancella l'APN aggiunto. Senza dati `tailscaled` resta in `NeedsLogin` con `network is unreachable`.
 
 ## Errori tipici
-- `binari mancanti: brotli` → dipendenza non installata (il messaggio suggerisce il comando per l'OS corrente).
-- Windows: build da un drive **`subst`** (es. `A:`) → i processi figli non lo vedono. Progetto su percorso reale; la dir di lavoro sta nel TEMP di sistema.
-- `staging incompleto, mancano: …` → `EXTRACTED/stage` privo di `META-INF`/`install`/`boot.img`: serve un giro completo (non `--repack-only`) almeno una volta.
-- `updater-script: anchor del flash boot non trovata` (solo con `--twrp`) → l'updater-script del sorgente e' cambiato.
-
-## Modulo KSU (artefatto separato)
-`python3 TOOLS/build_module.py [-o out.zip]` → `appliance_tweaks-ksu.zip` = `module.prop` + `service.sh` da `TOOLS/ksu_module/`, installabile dal Manager KSU (che legge `module.prop`). Niente `META-INF`/update-binary: quello vecchio dipendeva da un runtime esterno inesistente su un device KernelSU. Se il Manager non riconoscesse il formato, aggiungere `META-INF/com/google/android/updater-script` con la riga letterale `#MAGISK` (e' il marcatore di formato dei moduli, non una dipendenza). ⚠️ Richiede `ksud`, assente dal ramdisk: oggi il mount dei moduli non funziona.
+- `binari mancanti: brotli` → dipendenza assente (su Windows `ucrt64\bin` o `mingw64\bin` di Git).
+- `workaround link fallito` → immagine a metà lavorazione: rifare da capo.
+- `fstab.lilac non trovato nel vendor` → layout del vendor cambiato; `--no-vendor-edit` per costruire con la cifratura.
+- `riga attesa assente: ro.debuggable=0` o `ro.storage_manager.enabled=true` → `build.prop` della sorgente cambiato.
+- `tetherctl.dex mancante` → `python TOOLS/tetherctl/build_tetherctl.py`.
+- `updater-script: anchor del flash boot non trovata` (con `--twrp`) → updater-script della sorgente cambiato.

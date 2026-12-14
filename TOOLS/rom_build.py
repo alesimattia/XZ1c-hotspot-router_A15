@@ -1,31 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Orchestratore end-to-end della ROM appliance-hotspot lilac. Identico su macOS e
-Windows: le differenze di piattaforma stanno tutte in rom_toolchain.py, le
-modifiche alle immagini in appliance_system.py.
+Orchestratore end-to-end della ROM appliance-hotspot lilac. Identico su macOS e Windows: le
+differenze di piattaforma stanno in rom_toolchain.py, le modifiche alle immagini in
+appliance_system.py (base), tailscale_system.py (Tailscale nativo) e imou_gateway.py (gateway).
 
 Non chiamarlo a mano: usa gli entry point
-    macOS   ->  bash TOOLS/build-rom.sh   <ota-sorgente.zip>
-    Windows ->  TOOLS\\build-rom.cmd       <ota-sorgente.zip>
+    macOS   ->  bash TOOLS/build-rom.sh   <sorgente>
+    Windows ->  TOOLS\\build-rom.cmd       <sorgente>
+dove <sorgente> è lo zip OTA della variante KSU o la sua cartella già estratta.
 
 Pipeline (build completa):
-  1) unzip dell'OTA sorgente            (zipfile, nessuna dipendenza da 7z/unzip)
-  2) brotli -d  system/vendor .dat.br   -> .dat
-  3) sdat2img                           -> EXTRACTED/{system,vendor}.img (raw ext4)
-  4) debloat + aggiunte                 (appliance_system)
+  0) asset di terzi                     (download o cache, verifica sha256)
+  1) sorgente                           (cartella usata così com'è, zip estratto con zipfile)
+  2) brotli -d  system/vendor .dat.br   -> .dat -> sdat2img -> EXTRACTED/{system,vendor}.img
+  3) system: debloat + servizio appliance + Tailscale + gateway
+  4) vendor: componenti SO-02K tolti, FBE spenta (la variante -fbe la lascia)
   5) e2fsck -fyD  ->  resize2fs -M  ->  e2fsck -fy
   6) img2simg -> img2sdat (v4) -> brotli -q9
-  7) staging in EXTRACTED/stage + zip finale (store, non firmato -> flash TWRP)
+  7) boot.img con kernelsu.allow_shell=1, update-binary della 22.2, staging in EXTRACTED/stage,
+     zip (store, non firmato)
 
-Con --repack-only si salta 1-4 e si ripacchettizzano le immagini gia' presenti in
-EXTRACTED/ (utile dopo una modifica chirurgica fatta a mano).
-
-Lo zip prodotto NON e' firmato: si flasha da TWRP. L'APK del manager KernelSU
-finisce in /system/etc/ksu/ e va installato dall'utente al primo boot (vedi
-appliance_system.py per il perche').
-
-@since 26/07/26 Mattia Alesi
+Con --repack-only si salta 0-4 e si ripacchettizzano le immagini già presenti in EXTRACTED/.
 """
 import argparse
 import os
@@ -36,6 +32,10 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appliance_system as app  # noqa: E402
+import boot_patch  # noqa: E402
+import imou_gateway as gateway  # noqa: E402
+import tailscale_system  # noqa: E402
+from rom_assets import fetch_assets, sha256_of  # noqa: E402
 from rom_toolchain import Toolchain, ToolchainError  # noqa: E402
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -43,16 +43,18 @@ ROOT = os.path.dirname(TOOLS)
 EXTRACTED = os.path.join(ROOT, "EXTRACTED")
 STAGE = os.path.join(EXTRACTED, "stage")
 
-KSU_APK = os.path.join(TOOLS, "KernelSU_Next_v3.2.0_33129-release.apk")
-ALPHA_APK = os.path.join(
-    ROOT, "com.alphainventor.filemanager_3.8.2-2103082_minAPI21(nodpi)_apkmirror.com.apk")
-
 # Contenuto dello zip OTA, nell'ordine in cui va scritto
 ZIP_MEMBERS = ["META-INF", "install", "system.new.dat.br", "system.transfer.list",
                "system.patch.dat", "vendor.new.dat.br", "vendor.transfer.list",
                "vendor.patch.dat", "boot.img"]
 SRC_NEEDED = ["system.new.dat.br", "system.transfer.list", "vendor.new.dat.br",
               "vendor.transfer.list", "boot.img"]
+
+# update-binary di LineageOS 22.2 lilac (20260427): quello della 23.2 è linkato con la bionic di
+# Android 16, che va in abort ("arc4random data MADV_WIPEONFORK failed") sul kernel 4.4 della TWRP,
+# privo di MADV_WIPEONFORK (Linux 4.14). L'updater-script usa solo comandi che la 22.2 conosce.
+UPDATE_BINARY = os.path.join(TOOLS, "updater", "update-binary")
+UPDATE_BINARY_SHA256 = "9e37418677d4a274e87c92a34920a521b303dc96d46d85e646c3cf5800075195"
 
 TWRP_ANCHOR = 'package_extract_file("boot.img", "/dev/block/bootdevice/by-name/boot");'
 TWRP_ADD = ('\nui_print("Flashing TWRP recovery to FOTAKernel...");\n'
@@ -71,10 +73,22 @@ def run_helper(script, *args):
     return r
 
 
-# ----------------------------------------------------------------- 1) unzip ---
-def extract_source(src_zip, dest):
-    os.makedirs(dest, exist_ok=True)
-    with zipfile.ZipFile(src_zip) as z:
+# ---------------------------------------------------------------- 1) sorgente --
+def prepare_source(src, work):
+    """Cartella della sorgente: quella indicata se è già estratta, altrimenti lo zip estratto in
+    <work>/src. La cartella dell'utente non si modifica nè si cancella."""
+    if os.path.isdir(src):
+        missing = [n for n in SRC_NEEDED + ["META-INF", "install"]
+                   if not os.path.exists(os.path.join(src, n))]
+        if missing:
+            raise ToolchainError(f"la cartella sorgente non contiene: {', '.join(missing)}")
+        print(f"  sorgente estratta: {src}")
+        return src
+    dest = os.path.join(work, "src")
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(dest)
+    with zipfile.ZipFile(src) as z:
         names = z.namelist()
         missing = [n for n in SRC_NEEDED if n not in names]
         if missing:
@@ -83,9 +97,10 @@ def extract_source(src_zip, dest):
             if n.startswith(("META-INF/", "install/")) or n in SRC_NEEDED:
                 z.extract(n, dest)
     print(f"  estratto in {dest}")
+    return dest
 
 
-# ------------------------------------------------- 2-3) .dat.br -> raw ext4 ---
+# ------------------------------------------------- 2) .dat.br -> raw ext4 ---
 def to_raw_image(tc, src_dir, part):
     br = os.path.join(src_dir, f"{part}.new.dat.br")
     dat = os.path.join(tc.work, f"{part}.new.dat")
@@ -110,16 +125,17 @@ def fsck_shrink(tc, img):
 
 
 # --------------------------------------------------------- 6) raw -> .dat.br --
-def pack_image(tc, img, part):
+def pack_image(tc, img, part, out_name="out"):
+    """part è il nome della partizione nei file prodotti (vendor anche per la variante)."""
     sparse = os.path.join(tc.work, f"{part}_sparse.img")
-    print(f"  {part}: img2simg")
+    print(f"  {os.path.basename(img)}: img2simg")
     run_helper("img2simg.py", img, sparse)
-    print(f"  {part}: img2sdat -v 4")
-    out = os.path.join(tc.work, "out")
+    print(f"  {os.path.basename(img)}: img2sdat -v 4")
+    out = os.path.join(tc.work, out_name)
     os.makedirs(out, exist_ok=True)
     run_helper("img2sdat.py", sparse, "-o", out, "-v", "4", "-p", part)
     os.remove(sparse)
-    print(f"  {part}: brotli -q9")
+    print(f"  {os.path.basename(img)}: brotli -q9")
     br = os.path.join(out, f"{part}.new.dat.br")
     tc.brotli_compress(os.path.join(out, f"{part}.new.dat"), br)
     os.remove(os.path.join(out, f"{part}.new.dat"))
@@ -128,8 +144,10 @@ def pack_image(tc, img, part):
 
 
 # ------------------------------------------------------------- 7) staging -----
-def stage_and_zip(src_dir, packed, out_zip, twrp=None):
-    """packed: {part: (br, transfer_list)}. src_dir=None -> riusa lo stage."""
+def prepare_stage(src_dir, twrp=None, boot_args=None):
+    """Copia META-INF, install e boot.img (con i parametri del kernel aggiunti) nello stage, mette
+    al posto dell'update-binary della sorgente quello di UPDATE_BINARY (solo con lo sha256 atteso) e,
+    se richiesto, aggiunge la TWRP con il suo flash su FOTAKernel. src_dir=None riusa lo stage."""
     os.makedirs(STAGE, exist_ok=True)
     if src_dir:
         for d in ("META-INF", "install"):
@@ -137,30 +155,40 @@ def stage_and_zip(src_dir, packed, out_zip, twrp=None):
             if os.path.isdir(dst):
                 shutil.rmtree(dst)
             shutil.copytree(os.path.join(src_dir, d), dst)
-        shutil.copy2(os.path.join(src_dir, "boot.img"), os.path.join(STAGE, "boot.img"))
-        for part in ("system", "vendor"):
-            for name in (f"{part}.new.dat.br", f"{part}.transfer.list"):
-                s = os.path.join(src_dir, name)
-                if os.path.isfile(s):
-                    shutil.copy2(s, os.path.join(STAGE, name))
-
-    for part, (br, tl) in packed.items():
-        shutil.copy2(br, os.path.join(STAGE, f"{part}.new.dat.br"))
-        shutil.copy2(tl, os.path.join(STAGE, f"{part}.transfer.list"))
+        boot_dest = os.path.join(STAGE, "boot.img")
+        if boot_args:
+            print(f"  boot.img: {boot_patch.patch_cmdline(os.path.join(src_dir, 'boot.img'), boot_dest, boot_args)}")
+        else:
+            shutil.copy2(os.path.join(src_dir, "boot.img"), boot_dest)
+            print("  boot.img invariato")
+    if not os.path.isfile(UPDATE_BINARY) or sha256_of(UPDATE_BINARY) != UPDATE_BINARY_SHA256:
+        raise ToolchainError(f"{UPDATE_BINARY} assente o con sha256 diverso da quello atteso")
+    shutil.copyfile(UPDATE_BINARY, os.path.join(STAGE, "META-INF", "com", "google", "android", "update-binary"))
+    print("  update-binary: quello di LineageOS 22.2, compatibile con il kernel della TWRP")
+    twrp_dest = os.path.join(STAGE, "twrp.img")
+    if twrp:
+        shutil.copy2(twrp, twrp_dest)
+        patch_updater_script(os.path.join(STAGE, "META-INF", "com", "google", "android", "updater-script"))
+    elif os.path.exists(twrp_dest):
+        os.remove(twrp_dest)
     for part in ("system", "vendor"):
         open(os.path.join(STAGE, f"{part}.patch.dat"), "wb").close()
 
-    members = list(ZIP_MEMBERS)
-    if twrp:
-        shutil.copy2(twrp, os.path.join(STAGE, "twrp.img"))
-        members.append("twrp.img")
-        patch_updater_script(os.path.join(
-            STAGE, "META-INF", "com", "google", "android", "updater-script"))
 
+def stage_parts(packed):
+    """packed: {partizione: (br, transfer_list)} copiati nello stage."""
+    for part, (br, tl) in packed.items():
+        shutil.copy2(br, os.path.join(STAGE, f"{part}.new.dat.br"))
+        shutil.copy2(tl, os.path.join(STAGE, f"{part}.transfer.list"))
+
+
+def zip_stage(out_zip):
+    members = list(ZIP_MEMBERS)
+    if os.path.exists(os.path.join(STAGE, "twrp.img")):
+        members.append("twrp.img")
     missing = [m for m in members if not os.path.exists(os.path.join(STAGE, m))]
     if missing:
         raise ToolchainError(f"staging incompleto, mancano: {', '.join(missing)}")
-
     if os.path.exists(out_zip):
         os.remove(out_zip)
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_STORED) as z:
@@ -173,6 +201,7 @@ def stage_and_zip(src_dir, packed, out_zip, twrp=None):
                         z.write(full, os.path.relpath(full, STAGE).replace(os.sep, "/"))
             else:
                 z.write(p, m)
+    print(f"  {out_zip} ({os.path.getsize(out_zip)} byte)")
     return out_zip
 
 
@@ -180,7 +209,7 @@ def patch_updater_script(path):
     """Aggiunge il flash della TWRP su FOTAKernel dopo quello del boot."""
     s = open(path, encoding="utf-8").read()
     if "FOTAKernel" in s:
-        print("  updater-script: flash TWRP gia' presente")
+        print("  updater-script: flash TWRP già presente")
         return
     if TWRP_ANCHOR not in s:
         raise ToolchainError("updater-script: anchor del flash boot non trovata")
@@ -189,73 +218,114 @@ def patch_updater_script(path):
     print("  updater-script: flash TWRP su FOTAKernel aggiunto")
 
 
+def default_output(src):
+    """Nome dello zip dal nome della sorgente, senza i marcatori della build originale."""
+    stem = os.path.basename(os.path.normpath(src))
+    if stem.lower().endswith(".zip"):
+        stem = stem[:-4]
+    for marker in ("-UNOFFICIAL", "-KSU", "-lilac"):
+        stem = stem.replace(marker, "")
+    return os.path.join(ROOT, f"{stem}-lilac-appliance-KSU-debloat.zip")
+
+
+def variant_name(out_zip):
+    base, ext = os.path.splitext(out_zip)
+    return f"{base}-fbe{ext}"
+
+
 # ---------------------------------------------------------------------- main --
 def main():
-    ap = argparse.ArgumentParser(
-        description="Build della ROM appliance-hotspot lilac (macOS/Windows).")
-    ap.add_argument("src", nargs="?", help="zip OTA sorgente (variante KSU)")
-    ap.add_argument("-o", "--out", help="zip di output (default: accanto al progetto)")
+    ap = argparse.ArgumentParser(description="Build della ROM appliance-hotspot lilac (macOS/Windows).")
+    ap.add_argument("src", nargs="?", help="zip OTA sorgente (variante KSU) o sua cartella estratta")
+    ap.add_argument("-o", "--out", help="zip di output (default: dal nome della sorgente)")
     ap.add_argument("--twrp", help="img TWRP da flashare su FOTAKernel (opzionale)")
-    ap.add_argument("--parts", default="system,vendor",
-                    help="partizioni da ripacchettizzare (default system,vendor)")
     ap.add_argument("--work", help="directory di lavoro (default: temp di sistema)")
     ap.add_argument("--repack-only", action="store_true",
-                    help="salta unzip/debloat: ripacchettizza EXTRACTED/*.img")
+                    help="salta sorgente e modifiche: ripacchettizza EXTRACTED/*.img")
     ap.add_argument("--no-vendor-edit", action="store_true",
-                    help="non disattivare la File Based Encryption in fstab.lilac")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="enumera le modifiche senza toccare nulla")
+                    help="lascia attiva la File Based Encryption nello zip principale")
+    ap.add_argument("--fbe-variant", action="store_true",
+                    help="produce anche lo zip -fbe con la cifratura di serie")
+    ap.add_argument("--no-boot-patch", action="store_true",
+                    help="boot.img invariato (niente kernelsu.allow_shell=1)")
+    ap.add_argument("--dry-run", action="store_true", help="enumera le modifiche senza toccare nulla")
+    ap.add_argument("--no-imou-gw", action="store_true",
+                    help="non aggiungere il gateway delle telecamere (go2rtc, curl, servizio imou-gw)")
     a = ap.parse_args()
 
     if not a.repack_only and not a.src:
-        ap.error("serve lo zip OTA sorgente (oppure --repack-only)")
-    parts = [p.strip() for p in a.parts.split(",") if p.strip()]
+        ap.error("serve la sorgente (zip o cartella) oppure --repack-only")
+    if a.fbe_variant and a.no_vendor_edit:
+        ap.error("--fbe-variant e --no-vendor-edit insieme produrrebbero due zip uguali")
 
     tc = Toolchain(TOOLS, work=a.work)
     print(tc.describe())
     os.makedirs(EXTRACTED, exist_ok=True)
-    out_zip = a.out or os.path.join(ROOT, "lineage-22.2-lilac-appliance-KSU.zip")
+    out_zip = a.out or default_output(a.src or ROOT)
+    boot_args = None if a.no_boot_patch else boot_patch.DEFAULT_ARGS
     src_dir = None
+    variant_img = os.path.join(EXTRACTED, "vendor_fbe.img")
 
     if not a.repack_only:
-        step(1, "estrazione OTA sorgente")
-        src_dir = os.path.join(tc.work, "src")
-        if os.path.isdir(src_dir):
-            shutil.rmtree(src_dir)
-        extract_source(a.src, src_dir)
+        step(0, "asset di terzi (download e hash)")
+        assets_list = app.ASSETS + tailscale_system.ASSETS + ([] if a.no_imou_gw else gateway.ASSETS)
+        assets = fetch_assets(assets_list)
+
+        step(1, "sorgente")
+        src_dir = prepare_source(a.src, tc.work)
 
         step(2, "brotli -d + sdat2img")
-        images = {p: to_raw_image(tc, src_dir, p) for p in parts}
+        images = {p: to_raw_image(tc, src_dir, p) for p in ("system", "vendor")}
 
-        step(3, "debloat + aggiunte su system.img")
-        n = app.apply_system(tc, images["system"], KSU_APK, ALPHA_APK, a.dry_run)
+        step(3, "system.img: debloat, servizio appliance, Tailscale, gateway")
+        n = app.apply_system(tc, images["system"], assets, a.dry_run)
         print(f"  file rimossi: {n}")
+        tailscale_system.apply_tailscale(tc, images["system"], assets, a.dry_run)
+        if not a.no_imou_gw:
+            gateway.apply_gateway(tc, images["system"], assets, a.dry_run)
 
-        if "vendor" in images and not a.no_vendor_edit:
-            step(4, "vendor.img: disattivazione File Based Encryption")
-            app.apply_vendor(tc, images["vendor"], a.dry_run)
+        step(4, "vendor.img: componenti SO-02K e File Based Encryption")
+        app.apply_vendor_debloat(tc, images["vendor"], a.dry_run)
+        if a.fbe_variant and not a.dry_run:
+            shutil.copyfile(images["vendor"], variant_img)
+            print(f"  copia per la variante -fbe: {variant_img}")
+        if not a.no_vendor_edit:
+            app.apply_vendor_fbe_off(tc, images["vendor"], a.dry_run)
     else:
-        images = {p: os.path.join(EXTRACTED, f"{p}.img") for p in parts}
+        images = {p: os.path.join(EXTRACTED, f"{p}.img") for p in ("system", "vendor")}
         for p, i in images.items():
             if not os.path.isfile(i):
                 raise ToolchainError(f"manca {i} (serve per --repack-only)")
+        if a.fbe_variant and not os.path.isfile(variant_img):
+            raise ToolchainError(f"manca {variant_img} (serve per --fbe-variant con --repack-only)")
 
     if a.dry_run:
         print("\n[DRY-RUN] nessun pacchetto prodotto.")
         return 0
 
     step(5, "e2fsck -fyD + resize2fs -M")
-    for img in images.values():
+    for img in list(images.values()) + ([variant_img] if a.fbe_variant else []):
         fsck_shrink(tc, img)
 
     step(6, "img2simg + img2sdat + brotli")
     packed = {p: pack_image(tc, img, p) for p, img in images.items()}
+    packed_variant = pack_image(tc, variant_img, "vendor", "out_fbe") if a.fbe_variant else None
 
-    step(7, "staging + zip finale")
-    stage_and_zip(src_dir, packed, out_zip, a.twrp)
-    print(f"\n=== FATTO ===\nOTA -> {out_zip} ({os.path.getsize(out_zip)} byte)")
-    print("Flash: TWRP -> Format Data -> sideload. Al primo boot installa l'APK "
-          "del manager da /system/etc/ksu/.")
+    step(7, "boot, staging e zip")
+    prepare_stage(src_dir, a.twrp, boot_args)
+    stage_parts(packed)
+    zips = [zip_stage(out_zip)]
+    if packed_variant:
+        stage_parts({"vendor": packed_variant})
+        zips.append(zip_stage(variant_name(out_zip)))
+        stage_parts({"vendor": packed["vendor"]})
+
+    print("\n=== FATTO ===")
+    for z in zips:
+        print(f"OTA -> {z} ({os.path.getsize(z)} byte)")
+    print("Flash: recovery -> Format Data (obbligatorio passando da un'altra ROM) -> sideload.")
+    print("Al primo avvio il servizio appliance completa il provisioning, installa il manager "
+          "KernelSU e accende hotspot e dati; SSID e password dell'hotspot si impostano in Impostazioni.")
     return 0
 
 

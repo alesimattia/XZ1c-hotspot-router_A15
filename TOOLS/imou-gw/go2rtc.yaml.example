@@ -1,0 +1,35 @@
+# Configurazione di go2rtc per il live delle telecamere: copiare in
+# /data/adb/imou-gw/go2rtc.yaml (chmod 600), sostituire credenziali e safety code.
+# go2rtc apre la connessione RTSP verso una telecamera solo mentre c'è almeno uno spettatore
+# e la chiude quando esce l'ultimo: non aggiungere preload nè publish, che la terrebbero
+# aperta e consumerebbero la SIM.
+
+api:
+  # Solo sulla subnet fissa: dal tailnet si raggiunge con il subnet router.
+  listen: "192.168.69.1:1984"
+  username: "CAMBIARE"
+  password: "CAMBIARE"
+
+rtsp:
+  listen: "192.168.69.1:8554"
+  username: "CAMBIARE"
+  password: "CAMBIARE"
+
+webrtc:
+  listen: "192.168.69.1:8555"
+  # Nessun server STUN: il default comprende stun.l.google.com.
+  ice_servers: []
+
+# Nessuna sorgente exec: chi raggiunge l'API eseguirebbe comandi come root.
+exec:
+  allow_paths: ["/system/bin/true"]
+
+log:
+  level: warn
+
+streams:
+  # Secondario (VGA H.264) per il live normale, principale (1080P H.265) a richiesta.
+  cam1_sub: rtsp://admin:SAFETY_CODE_1@192.168.69.11:554/cam/realmonitor?channel=1&subtype=1
+  cam1_main: rtsp://admin:SAFETY_CODE_1@192.168.69.11:554/cam/realmonitor?channel=1&subtype=0
+  cam2_sub: rtsp://admin:SAFETY_CODE_2@192.168.69.12:554/cam/realmonitor?channel=1&subtype=1
+  cam2_main: rtsp://admin:SAFETY_CODE_2@192.168.69.12:554/cam/realmonitor?channel=1&subtype=0

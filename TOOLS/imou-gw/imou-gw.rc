@@ -1,0 +1,12 @@
+# Gateway delle telecamere: servizio root che tiene la subnet fissa, le regole di rete, il firewall
+# delle telecamere e go2rtc. Il dominio su è raggiungibile da init solo sulle build userdebug
+# (allow init su:process transition).
+service imou-gw /system/bin/sh /system/etc/imou-gw/boot.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start imou-gw
