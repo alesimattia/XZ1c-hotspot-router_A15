@@ -1,6 +1,6 @@
 ---
 name: reference-tailscale-native-android
-description: Tailscale nativo (tailscaled Linux) come servizio init root su Android 16: cosa serve al binario Linux, regola 5100 per la tabella main vuota, /dev/net/tun, nodivert e agganci netfilter, CGNAT, DNS, certificati, login con Jelly
+description: Tailscale nativo (tailscaled Linux) come servizio init root su Android 16: cosa serve al binario Linux, regola 5100 per la tabella main vuota, /dev/net/tun, nodivert e agganci netfilter, CGNAT, DNS, certificati, login con Jelly, Tailscale SSH
 metadata:
   type: reference
 ---
@@ -30,3 +30,10 @@ La ROM include i binari Linux ufficiali `tailscaled` e `tailscale` (statici arm6
 - Login: con `authkey` in file usa `--auth-key=file:`, altrimenti lancia `tailscale up` e apre l'`AuthURL` (da `status --json`) in Jelly dopo la configurazione iniziale. Jelly toglie `; wv` e `Version/4.0` dallo user agent e ha la modalità desktop.
 - `TS_TUN=auto`: se in TUN il control plane resta irraggiungibile con la rete presente, riparte in `userspace-networking` (con proxy SOCKS5 e HTTP per le app) fino al riavvio successivo.
 - Dopo il login restano passi fuori dal telefono: etichetta e scadenza della chiave nel pannello, approvazione della route (o `autoApprovers`), `--accept-routes` sui client che devono raggiungere la subnet.
+
+## Tailscale SSH
+- `TS_EXTRA_ARGS=--ssh` nel modello: server SSH di tailscaled sulla 22 del solo IP Tailscale, intercettata da tailscaled (nessun socket sulle altre interfacce, nessuna regola firewall). Nessuna chiave nella ROM nè sul telefono: l'accesso lo decide una regola `ssh` della policy del tailnet (per un nodo con tag serve una regola `accept` o `check` con quel tag in `dst`), altrimenti `tailnet policy does not permit you to SSH to this node`.
+- tailscaled è Go statico: cerca l'utente in `/etc/passwd` e `/etc/group`, che LineageOS 23.2 ha vuoti (label `system_passwd_file` e `system_group_file`; bionic non li usa). `tailscale_system.py` li sostituisce con `root:x:0:0:root:/:/system/bin/sh` e `root:x:0:` conservando modo e label, solo se nella sorgente sono vuoti (prova con debugfs su un'immagine sintetica: contenuto, 0644, label ed e2fsck corretti).
+- Su un telefono con una ROM che li ha vuoti si può fare un ponte senza reinstallare: script in `/data/adb/post-fs-data.d/` (eseguito da KernelSU a ogni avvio) che scrive i due file in `/data` e li monta in bind sopra quelli di sistema; shell adb, servizi init e tailscaled condividono lo stesso mount namespace.
+- Verificato sul telefono: sessione `uid=0` nel dominio `su`, output in streaming, `getprop`, `settings`, `dumpsys`, `pm`, `cmd` funzionanti. L'ambiente non è quello di init: `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin` (`/bin` è `/system/bin`), `HOME=/`, niente `BOOTCLASSPATH`: gli strumenti avviati con `app_process` vogliono adb. L'avviso `ssh-unavailable-selinux-enabled` nel log è generico e qui non blocca.
+- L'OpenSSH della LineageOS 23.2 (`/product/bin/sshd`, OpenSSH 9.0 con BoringSSL) non funziona: SHA-512 rotto in `libssh.so` (`ssh-keygen -l -E sha512` fallisce), `sshd` non carica le host key ("Unable to shield host key") ed esce.

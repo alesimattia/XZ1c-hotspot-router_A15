@@ -26,7 +26,7 @@ set_defaults() {
     TS_HOSTNAME=xz1c-gateway
     TS_ADVERTISE_ROUTES=192.168.69.0/24
     TS_ACCEPT_ROUTES=false
-    TS_EXTRA_ARGS=
+    TS_EXTRA_ARGS=--ssh
     TS_AUTHKEY_FILE="$STATE_DIR/authkey"
     TS_OPEN_LOGIN_URL=1
     TS_PORT=41641

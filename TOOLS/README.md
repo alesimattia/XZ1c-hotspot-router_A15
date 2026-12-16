@@ -7,7 +7,7 @@ Produce, dalla LineageOS 23.2 (Android 16) per Xperia XZ1 Compact `lilac` nella 
 | Servizio (init, root, dominio su) | Cosa fa |
 |---|---|
 | `appliance` | provisioning senza procedura guidata; NTP, controllo di connettività e localizzazione senza Google; animazioni a zero; installa il manager KernelSU; adb root anche via TCP 5555 con firewall (porta raggiungibile solo da `lo`, `tailscale0` e hotspot); hotspot sempre acceso (banda 2,4 GHz, nessuno spegnimento automatico); dati mobili accesi; wakelock quando il telefono è in carica |
-| `tailscaled` | Tailscale nativo in modalità TUN, subnet router per `192.168.69.0/24`, login con auth key da file o dall'URL aperto in Jelly |
+| `tailscaled` | Tailscale nativo in modalità TUN, subnet router per `192.168.69.0/24`, login con auth key da file o dall'URL aperto in Jelly; server SSH di Tailscale (`--ssh`, utente root da `/system/etc/passwd`): l'accesso lo decidono le regole `ssh` della policy del tailnet, senza chiavi nella ROM nè sul telefono |
 | `imou-gw` (opzionale) | subnet fissa delle telecamere sull'hotspot, firewall delle telecamere, go2rtc per il live |
 
 Configurazioni facoltative in `/data/adb/appliance/appliance.env`, `/data/adb/tailscale/tailscale.env` e `/data/adb/imou-gw/gateway.env`, create dai modelli al primo avvio e rilette quando cambiano. SSID e password dell'hotspot si impostano in Impostazioni: nessun segreto finisce nella ROM o nei file di configurazione.
