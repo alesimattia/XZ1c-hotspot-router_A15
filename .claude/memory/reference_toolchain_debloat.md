@@ -5,20 +5,20 @@ metadata:
   type: reference
 ---
 
-Debloat e repack dell'OTA block-based LineageOS 23.2 per `lilac`: brotli → sparse dat → ext4, modifiche in-place con debugfs. Sorgente in [[reference-rom-lilac-ksu]]; procedure in [[reference-build-rom-zip]] e [[reference-extract-rom-zip]].
+Debloat e repack dell'OTA block-based LineageOS 24.0 per `lilac`: brotli → sparse dat → ext4, modifiche in-place con debugfs. Sorgente in [[reference-rom-lilac-ksu]]; procedure in [[reference-build-rom-zip]] e [[reference-extract-rom-zip]].
 
 ## Moduli (`TOOLS/`)
-- `build-rom.sh` / `build-rom.cmd`: entry point, controllano le dipendenze e delegano.
-- `rom_toolchain.py`: il COME. Binari per piattaforma, primitive debugfs (batch, `write` con verifica, `mkdir_p`, walk, `context_of` per la label di una cartella, `mode_of`, `lf_copy` per gli script), fsck, shrink, brotli. Tutte le differenze di sistema operativo stanno qui.
-- `rom_assets.py`: binari di terzi accettati solo con lo sha256 atteso; il manager KSU è committato in `TOOLS` (un file committato con hash diverso ferma la build, non si riscarica), gli altri si scaricano in `EXTRACTED/assets`; per gli archivi tar si verificano anche i singoli membri.
-- `appliance_system.py`: il COSA di base. Liste di debloat di system e vendor, manager KSU, servizio `appliance`, `tetherctl.dex`, note di licenza, `build.prop` di system e di product, FBE.
-- `tailscale_system.py`: Tailscale nativo ([[reference-tailscale-native-android]]).
-- `imou_gateway.py`: gateway delle telecamere (subnet fissa, firewall, go2rtc, curl); `--no-imou-gw` lo esclude.
-- `boot_patch.py`: parametri aggiunti alla cmdline dell'header v0 del boot.
-- `tetherctl/`: sorgente `TetherCtl.java`, `build_tetherctl.py`, `tetherctl.dex` committato ([[reference-hotspot-tethering-a16]]).
-- `appliance/`, `tailscale/`, `imou-gw/`: script e rc installati nella ROM. `appliance/common.sh` (log con rotazione, interfaccia dell'hotspot) è incluso da tutti i servizi.
-- `licenses/`: testi di licenza composti nella ROM in `/system/etc/appliance/THIRD_PARTY_NOTICES.txt`.
+- `build-rom.sh` / `build-rom.cmd`: entry point, controllano le dipendenze e delegano a `rom_build.py`.
+- `rom_toolchain.py`: il COME. Primitive debugfs (`write_file`, `replace_file`/`replace_bytes` che conservano modo, proprietario e label, `read_bytes`, walk), fsck, shrink, brotli.
+- `rom_assets.py`: binari di terzi solo con lo sha256 atteso; KernelSU committato in `TOOLS`, gli altri in `EXTRACTED/assets`.
+- `appliance_system.py`: liste di debloat di system e vendor, KernelSU, servizio `appliance`, `build.prop`, voci VINTF, servizi negli rc, Widevine a richiesta, solo 64 bit (`apply_64bit_only`), FBE.
+- `image_patches.py`: contenuto di binari e APK (limite di carica da 40%, WebView a 64 bit, dizionari, sfondo, HAL di carica, torcia 200 mA). `rebuild_apk` conserva il blocco firma: gli APK di sistema si caricano senza riverifica del contenuto.
+- `openssh_system.py`, `openssh/`: `libssh.so` e `sshd` ricompilati (SHA-384/512 assenti da `config.h`; sandbox con `RLIMIT_NOFILE` 0 che rompe `poll`); `build_openssh.py` li rifà con un NDK.
+- `tailscale_system.py` ([[reference-tailscale-native-android]]), `imou_gateway.py` (`--no-imou-gw` lo esclude), `boot_patch.py` (cmdline e versione del kernel), `tetherctl/` ([[reference-hotspot-tethering-a16]]).
+- `appliance/`: `appliance.sh` (ciclo), `common.sh` (incluso da tutti i servizi), `network.sh` (recupero della rete mobile), `diagnostics.sh` (log su file). `licenses/`: testi composti in `THIRD_PARTY_NOTICES.txt`.
 - Helper OTA: `sdat2img.py`, `img2sdat.py`, `img2simg.py`, `common.py`, `blockimgdiff.py`, `sparse_img.py`, `rangelib.py`; ispezione boot: `parse_bootimg.py`, `extract_ramdisk.py`, `cpio_extract.py`.
+- La shell di Android (mksh) calcola a 32 bit: byte e contatori si confrontano con `awk`.
+- Prova degli script senza telefono: contenitore arm64 con `/system` e l'apex runtime estratti dalla ROM e comandi Android finti in PATH.
 
 ## Dipendenze
 - macOS: `brew install e2fsprogs brotli` (e2fsprogs keg-only, 1.47.4), python3.
@@ -28,7 +28,7 @@ Debloat e repack dell'OTA block-based LineageOS 23.2 per `lilac`: brotli → spa
 ## Differenze di piattaforma (in rom_toolchain.py)
 1. Percorsi dei binari.
 2. La build Cygwin di debugfs vuole `/cygdrive/c/...` per i file locali dentro i comandi (`Toolchain.local()`).
-3. Bug di `write` in e2fsprogs 1.44.5: crea l'inode senza voce di cartella nelle cartelle con extent; dopo ogni `write` si verifica e si applica `link <N> <dest>` (parentesi angolari letterali, con il numero nudo debugfs cerca un file chiamato così).
+3. `write` di debugfs vuole un nome senza percorso: si entra nella cartella con `cd` (con il percorso intero la 1.44.5 crea nella radice voci che e2fsck rinomina `/.system.etc…`).
 - Windows: niente build da un drive `subst`; la cartella di lavoro (`--work`) deve stare su un disco con almeno 7 GB liberi.
 
 ## Quirk di debugfs ed e2fsck

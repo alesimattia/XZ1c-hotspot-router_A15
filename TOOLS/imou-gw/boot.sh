@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Avvio del gateway, lanciato da init come root nel dominio su (imou-gw.rc). Prepara la cartella
+# Avvio del gateway, lanciato da init come root nel dominio di KernelSU (imou-gw.rc). Prepara la cartella
 # dei dati e la configurazione e passa al ciclo del gateway; se /data/adb/imou-gw contiene una
 # versione aggiornata di gateway.sh usa quella.
 

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Avvio e sorveglianza di tailscaled, lanciato da init come root nel dominio su (tailscaled.rc).
+# Avvio e sorveglianza di tailscaled, lanciato da init come root nel dominio di KernelSU (tailscaled.rc).
 # Il binario Linux non conosce Android: questo script gli fornisce device TUN, resolver e
 # certificati, la regola di routing per il suo traffico e gli agganci netfilter del subnet router,
 # poi gestisce login e preferenze. Se lo script termina, init lo riavvia insieme al demone.
@@ -42,6 +42,12 @@ ts() {
     "$SYSTEM_DIR/bin/tailscale" --socket="$SOCKET" "$@"
 }
 
+# Stato del solo nodo locale. Con il demone bloccato la CLI non risponde mai: il tempo massimo evita
+# che si fermi anche questo script, che lo deve riavviare.
+node_status() {
+    timeout 10 "$SYSTEM_DIR/bin/tailscale" --socket="$SOCKET" status --json --peers=false 2>/dev/null
+}
+
 # Rilegge tailscale.env solo quando cambia; le preferenze si riapplicano al giro successivo.
 load_config() {
     signature=$(cksum "$CONFIG_FILE" 2>/dev/null)
@@ -71,8 +77,9 @@ pref_flags() {
         "--accept-routes=$TS_ACCEPT_ROUTES --snat-subnet-routes=true $netfilter_flag $TS_EXTRA_ARGS"
 }
 
+# Valore di un campo dell'ultimo stato letto, testo o vero/falso.
 status_field() {
-    ts status --json 2>/dev/null | sed -n "s/^ *\"$1\": *\"\([^\"]*\)\".*/\1/p" | head -n 1
+    echo "$status" | sed -n "s/^[[:space:]]*\"$1\": *\"\{0,1\}\([^\",]*\).*/\1/p" | head -n 1
 }
 
 # Regola di priorità 5100 per IPv4 e IPv6 verso la tabella che il kernel usa per il traffico
@@ -166,27 +173,37 @@ apply_prefs_if_changed() {
     applied_prefs=$wanted
 }
 
-# In auto, se con la rete presente il control plane non risponde entro TS_HEALTH_SECONDS, si
-# riparte in userspace-networking per l'avvio corrente: il subnet router funziona comunque.
+# Riavvia il demone se per TS_HEALTH_SECONDS non ha contatto con il control plane mentre internet
+# funziona: BackendState resta Running anche a nodo scollegato, quindi conta il campo Online. Se in
+# TUN il contatto non c'è mai stato da quando il demone è partito, in auto si riparte in
+# userspace-networking per l'avvio corrente: il subnet router funziona comunque.
 check_health() {
-    if [ "$TS_TUN" != auto ] || [ "$mode" != tun ] || [ -n "$healthy" ]; then
+    now=$(uptime_seconds)
+    if [ "$state" = Stopped ]; then
+        last_contact=$now  # fermato a mano con "tailscale down"
         return
     fi
-    if [ "$state" = Running ] || [ -n "$(status_field AuthURL)" ]; then
+    if { [ "$state" = Running ] && [ "$(status_field Online)" = true ]; } || [ -n "$(status_field AuthURL)" ]; then
+        if [ -z "$healthy" ]; then
+            log_message "control plane raggiunto in modalità $mode"
+        fi
         healthy=1
-        log_message "control plane raggiunto in TUN"
+        last_contact=$now
         return
     fi
-    now=$(date +%s)
-    if [ $((now - started_at)) -lt "$TS_HEALTH_SECONDS" ]; then
+    if [ $((now - last_contact)) -lt "$TS_HEALTH_SECONDS" ]; then
         return
     fi
-    if ! ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then
-        started_at=$now
+    if ! internet_reachable; then
+        last_contact=$now
         return
     fi
-    echo "$boot_id" > "$FALLBACK_FILE"
-    log_message "control plane irraggiungibile in TUN con la rete presente: riavvio in userspace-networking"
+    if [ -z "$healthy" ] && [ "$TS_TUN" = auto ] && [ "$mode" = tun ]; then
+        echo "$boot_id" > "$FALLBACK_FILE"
+        log_message "control plane irraggiungibile in TUN con la rete presente: riavvio in userspace-networking"
+    else
+        log_message "nodo scollegato da $((now - last_contact)) s con la rete presente (stato ${state:-nessuna risposta}): riavvio del demone"
+    fi
     kill "$daemon_pid"
     exit 1
 }
@@ -235,7 +252,7 @@ else
         --port="$TS_PORT" --no-logs-no-support >> "$DAEMON_LOG" 2>&1 &
 fi
 daemon_pid=$!
-started_at=$(date +%s)
+last_contact=$(uptime_seconds)
 log_message "tailscaled avviato in modalità $mode (pid $daemon_pid, contesto $(cat /proc/self/attr/current 2>/dev/null))"
 
 while true; do
@@ -249,6 +266,7 @@ while true; do
         ensure_netfilter_hooks
     fi
     ensure_ip_forward
+    status=$(node_status)
     state=$(status_field BackendState)
     case "$state" in
         NeedsLogin) handle_login ;;

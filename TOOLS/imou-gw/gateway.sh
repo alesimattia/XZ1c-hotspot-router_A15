@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Ciclo del gateway delle telecamere, eseguito come root nel dominio su. Aggiunge all'hotspot la
+# Ciclo del gateway delle telecamere, eseguito come root nel dominio di KernelSU. Aggiunge all'hotspot la
 # subnet fissa delle telecamere con route e regola di routing, ricostruisce il firewall e tiene in
 # vita go2rtc; l'hotspot lo riaccende il servizio appliance. Ogni passo è idempotente perchè
 # Tethering e netd possono togliere indirizzi, route e regole in qualunque momento.
@@ -22,11 +22,6 @@ set_defaults() {
     FIXED_PREFIX_LENGTH=24
     FIREWALL_ENABLED=0
     GO2RTC_ENABLED=1
-    CHARGE_CONTROL_NODE=
-    CHARGE_ON_VALUE=1
-    CHARGE_OFF_VALUE=0
-    CHARGE_STOP_PERCENT=80
-    CHARGE_RESUME_PERCENT=60
 }
 
 GO2RTC_BINARY="$SYSTEM_DIR/bin/go2rtc"
@@ -153,23 +148,6 @@ ensure_go2rtc() {
     log_message "go2rtc avviato (pid $!)"
 }
 
-# Tiene la batteria fra CHARGE_RESUME_PERCENT e CHARGE_STOP_PERCENT con il nodo sysfs
-# indicato in gateway.env: il telefono resta sempre in carica e la ROM non ha un limite.
-ensure_charge_limit() {
-    if [ -z "$CHARGE_CONTROL_NODE" ] || [ ! -w "$CHARGE_CONTROL_NODE" ]; then
-        return
-    fi
-    battery_capacity=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-    if [ -z "$battery_capacity" ]; then
-        return
-    fi
-    if [ "$battery_capacity" -ge "$CHARGE_STOP_PERCENT" ]; then
-        echo "$CHARGE_OFF_VALUE" > "$CHARGE_CONTROL_NODE"
-    elif [ "$battery_capacity" -le "$CHARGE_RESUME_PERCENT" ]; then
-        echo "$CHARGE_ON_VALUE" > "$CHARGE_CONTROL_NODE"
-    fi
-}
-
 load_config
 log_message "gateway avviato da $0 (contesto $(cat /proc/self/attr/current 2>/dev/null))"
 
@@ -183,6 +161,5 @@ while true; do
         ensure_firewall "$hotspot_interface"
         ensure_go2rtc
     fi
-    ensure_charge_limit
     sleep "$LOOP_SECONDS"
 done

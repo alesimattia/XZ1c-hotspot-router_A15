@@ -9,7 +9,7 @@ Cosa finisce in system.img:
   - /system/etc/tailscale/bin/{tailscaled,tailscale}: binari statici arm64 verificati con sha256;
   - /system/etc/tailscale/tailscaled.sh e tailscale.env.example: avvio, sorveglianza e modello di
     configurazione (lo stato del nodo sta in /data/adb/tailscale, l'unica parte scrivibile);
-  - /system/etc/init/tailscaled.rc: servizio root nel dominio su, riavviato da init;
+  - /system/etc/init/tailscaled.rc: servizio root nel dominio di KernelSU, riavviato da init;
   - /system/bin/tailscale: la CLI con il socket del demone;
   - /system/etc/resolv.conf: resolver per i binari statici Go e musl, che non usano quello di
     Android;
@@ -98,7 +98,7 @@ def apply_tailscale(tc, img, assets, dry_run=False, log=print):
 
 
 # Usata da apply_tailscale: sostituisce passwd e group solo se nella sorgente esistono vuoti, come
-# in LineageOS 23.2; un contenuto diverso va valutato prima di perderlo.
+# in LineageOS; un contenuto diverso va valutato prima di perderlo.
 def _check_empty_account_file(tc, img, path):
     if not tc.exists(img, path):
         raise ToolchainError(f"{path} assente nella sorgente: da verificare prima di aggiungerlo")

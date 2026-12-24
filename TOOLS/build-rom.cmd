@@ -6,7 +6,7 @@ rem
 rem Uso:
 rem   TOOLS\build-rom.cmd <sorgente: zip OTA o cartella estratta> [opzioni di rom_build.py]
 rem   TOOLS\build-rom.cmd --repack-only
-rem   TOOLS\build-rom.cmd <sorgente> --twrp twrp-3.7.1_12-0-20250728-lilac.img --fbe-variant
+rem   TOOLS\build-rom.cmd <sorgente> --boot <boot.img> --work <cartella esterna>
 rem
 rem Prerequisiti: Python 3, il bundle e2fsprogs in TOOLS\e2fsprogs, brotli.exe
 rem (Git for Windows, mingw64\bin o ucrt64\bin). Niente 7-Zip: zip e unzip li fa Python.

@@ -11,10 +11,10 @@ confinate qui.
   2) Forma dei path dei file LOCALI passati DENTRO i comandi debugfs: la build
      Cygwin vuole /cygdrive/c/... (il path dell'immagine come argomento accetta
      invece C:/...). Su macOS nessuna conversione.
-  3) Bug di `write` in e2fsprogs 1.44.5 (bundle Cygwin): alloca l'inode ma NON
-     crea la voce di directory nelle dir con extent (tutte /system/*). Qui NON
-     si sniffa la versione: dopo ogni `write` si verifica il dirent e, se manca,
-     si applica il workaround `link <inode> <dest>`. Funziona su entrambe.
+  3) `write` di debugfs non accetta un percorso come nome di destinazione: con
+     e2fsprogs 1.44.5 (bundle Cygwin) crea nella radice una voce che contiene le
+     barre, che poi e2fsck rinomina in `/.system.etc...`. Qui si entra nella
+     cartella con `cd` e si scrive il solo nome del file, su entrambe le versioni.
 
 NB: invocando i binari via subprocess non serve MSYS_NO_PATHCONV (nessuna shell
 MSYS di mezzo, quindi nessuna conversione automatica degli argomenti).
@@ -173,26 +173,43 @@ class Toolchain:
                                  f"ea_set -f {cf} {cur} security.selinux"],
                            tag="mkdir")
 
-    def write_file(self, img, src, dest, mode="0100644", ctx=CTX_SYSTEM):
-        """Scrive un file locale nell'immagine con owner/mode/label corretti.
-        Verifica il dirent e applica il workaround link se `write` non lo crea
-        (bug e2fsprogs 1.44.5 sulle dir con extent)."""
-        self.mkdir_p(img, os.path.dirname(dest), ctx)
-        r = self.dbg(img, f"write {self.local(src)} {dest}", write=True)
+    def write_file(self, img, src, dest, mode="0100644", ctx=CTX_SYSTEM, owner=(0, 0)):
+        """Scrive un file locale nell'immagine con modo, label e proprietario indicati. Il file di
+        destinazione non deve esistere; si scrive dalla sua cartella (vedi il punto 3 in testa)."""
+        folder, name = os.path.split(dest)
+        self.mkdir_p(img, folder, ctx)
+        r = self.dbg_batch(img, [f"cd {folder}", f"write {self.local(src)} {name}"], tag="write")
         if not self.exists(img, dest):
-            m = re.search(r"Allocated inode:\s*(\d+)", r.stdout + r.stderr)
-            if not m:
-                raise ToolchainError(f"write fallita per {dest}: {r.stdout.strip()} {r.stderr.strip()}")
-            # debugfs indica un inode solo fra parentesi angolari: con il numero nudo
-            # cerca un file chiamato così e il link fallisce.
-            self.dbg(img, f"link <{m.group(1)}> {dest}", write=True)
-            if not self.exists(img, dest):
-                raise ToolchainError(f"workaround link fallito per {dest}")
+            raise ToolchainError(f"write fallita per {dest}: {r.stdout.strip()} {r.stderr.strip()}")
         cf = self.ctx_file(ctx)
-        self.dbg_batch(img, [f"sif {dest} mode {mode}", f"sif {dest} uid 0",
-                             f"sif {dest} gid 0",
+        self.dbg_batch(img, [f"sif {dest} mode {mode}", f"sif {dest} uid {owner[0]}",
+                             f"sif {dest} gid {owner[1]}",
                              f"ea_set -f {cf} {dest} security.selinux"], tag="meta")
         return True
+
+    def replace_file(self, img, src, dest):
+        """Sostituisce il contenuto di un file dell'immagine conservando modo, proprietario e label.
+        Usata da appliance_system.py, image_patches.py e openssh_system.py."""
+        if not self.exists(img, dest):
+            raise ToolchainError(f"file da sostituire assente: {dest}")
+        mode, ctx, owner = self.mode_of(img, dest), self.context_of(img, dest), self.owner_of(img, dest)
+        self.dbg(img, f"rm {dest}", write=True)
+        self.write_file(img, src, dest, mode=mode, ctx=ctx, owner=owner)
+
+    def read_bytes(self, img, path):
+        """Contenuto di un file dell'immagine, letto passando da una copia di lavoro."""
+        local = os.path.join(self.work, "read_bytes.bin")
+        if os.path.exists(local):
+            os.remove(local)
+        with open(self.read_file(img, path, local), "rb") as fh:
+            return fh.read()
+
+    def replace_bytes(self, img, path, data):
+        """Come replace_file, con il contenuto già in memoria."""
+        local = os.path.join(self.work, "replace_bytes.bin")
+        with open(local, "wb") as fh:
+            fh.write(data)
+        self.replace_file(img, local, path)
 
     def read_file(self, img, path, dest_local):
         """Estrae un file dall'immagine (dump: sicuro anche sui binari)."""
@@ -226,6 +243,11 @@ class Toolchain:
         """Modo di un file esistente nella forma attesa da `sif mode` (per esempio 0100600)."""
         match = re.search(r"Mode:\s+0?(\d{3,4})", self.dbg(img, f"stat {path}").stdout)
         return f"0100{match.group(1)[-3:]}" if match else default
+
+    def owner_of(self, img, path):
+        """(uid, gid) di un file esistente: in vendor i binari sono di root:shell."""
+        match = re.search(r"User:\s+(\d+)\s+Group:\s+(\d+)", self.dbg(img, f"stat {path}").stdout)
+        return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
     # ------------------------------------------------------------ fs tools ---
     def fsck(self, img, rebuild_dirs=False):

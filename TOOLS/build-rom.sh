@@ -6,7 +6,7 @@
 # Uso:
 #   bash TOOLS/build-rom.sh <ota-sorgente.zip> [opzioni di rom_build.py]
 #   bash TOOLS/build-rom.sh --repack-only
-#   bash TOOLS/build-rom.sh <ota.zip> --twrp twrp-3.7.1_12-0-20250728-lilac.img
+#   bash TOOLS/build-rom.sh <ota.zip> --boot <boot.img> --work <cartella esterna>
 #
 # @since 26/07/26 Mattia Alesi
 set -e

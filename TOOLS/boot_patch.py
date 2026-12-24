@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Aggiunge parametri alla riga di comando del kernel nell'header v0 di un boot.img, lasciando
-identici kernel e ramdisk. Serve a passare kernelsu.allow_shell=1 al driver KernelSU integrato:
-con quel parametro la shell di adb (uid 2000) ottiene su senza nessuna concessione dal manager.
+Aggiunge o sostituisce parametri nella riga di comando del kernel nell'header v0 di un boot.img,
+lasciando identici kernel e ramdisk:
+  - kernelsu.allow_shell=1: la shell di adb (uid 2000) ottiene su senza concessioni dal manager;
+  - androidboot.init_fatal_reboot_target: la sorgente vale "recovery", quindi un servizio critico che
+    si blocca lascerebbe il telefono fermo in TWRP. Un valore che il kernel non conosce porta invece
+    al riavvio normale;
+  - msm_poweroff.panic_to_recovery=0 e download_mode=0: lo stesso dopo un panic del kernel, che
+    altrimenti finisce in recovery o in attesa di un computer che scarichi la memoria.
 
 L'id dell'header (SHA-1 di kernel, ramdisk e second con le loro dimensioni, come mkbootimg) non
 dipende dalla riga di comando: si ricalcola solo per verificare che l'immagine sia quella attesa.
@@ -11,8 +16,10 @@ dipende dalla riga di comando: si ricalcola solo per verificare che l'immagine s
 Uso:  python TOOLS/boot_patch.py <boot.img> <out.img> [parametro ...]
 """
 import hashlib
+import re
 import struct
 import sys
+import zlib
 
 from rom_toolchain import ToolchainError
 
@@ -20,7 +27,8 @@ BOOT_MAGIC = b"ANDROID!"
 CMDLINE_OFFSET = 64
 CMDLINE_SIZE = 512
 ID_OFFSET = 576
-DEFAULT_ARGS = ["kernelsu.allow_shell=1"]
+DEFAULT_ARGS = ["kernelsu.allow_shell=1", "androidboot.init_fatal_reboot_target=normal",
+                "msm_poweroff.panic_to_recovery=0", "msm_poweroff.download_mode=0"]
 
 
 def _pages(size, page_size):
@@ -45,8 +53,31 @@ def header_id(data):
     return sha.digest()
 
 
+def kernel_release(path):
+    """Versione del kernel di un boot.img, dalla stringa "Linux version" del kernel gzip."""
+    data = open(path, "rb").read()
+    kernel_size, page_size = struct.unpack_from("<I", data, 8)[0], struct.unpack_from("<I", data, 36)[0]
+    compressed = data[page_size:page_size + kernel_size]
+    start = compressed.find(b"\x1f\x8b\x08")
+    kernel = zlib.decompressobj(31).decompress(compressed[start:]) if start >= 0 else b""
+    match = re.search(rb"Linux version (\S+)", kernel)
+    if not match:
+        raise ToolchainError(f"{path}: versione del kernel non trovata")
+    return match.group(1).decode("ascii")
+
+
+def check_same_kernel(source, other):
+    """I moduli del vendor si caricano solo con la versione del kernel per cui sono compilati: ferma
+    la build se other ne ha una diversa dal boot.img della sorgente."""
+    expected, actual = kernel_release(source), kernel_release(other)
+    if actual != expected:
+        raise ToolchainError(f"{other}: kernel {actual} diverso da quello della sorgente ({expected})")
+    print(f"  kernel {actual}, lo stesso della sorgente")
+
+
 def patch_cmdline(source, destination, extra_args=None):
-    """Scrive in destination il boot.img con i parametri aggiunti; ritorna la riga di comando."""
+    """Scrive in destination il boot.img con i parametri aggiunti, o sostituiti se già presenti;
+    ritorna la riga di comando."""
     extra_args = extra_args or DEFAULT_ARGS
     data = bytearray(open(source, "rb").read())
     if data[:8] != BOOT_MAGIC:

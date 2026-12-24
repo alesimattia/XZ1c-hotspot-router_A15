@@ -1,6 +1,44 @@
 # Report: ROM appliance hotspot lilac, root KernelSU
 
 ---
+## v6: LineageOS 24.0 (Android 17), stabilità, KernelSU ufficiale (build su macOS, 24/12/26)
+
+La v6 riparte dalla sorgente 24.0 senza GApps. Corregge le cause trovate di telefono irraggiungibile e riduce ancora il sistema.
+
+**Pacchetto prodotto:** `lineage-24.0-20261223-r2-lilac-appliance-KSU-debloat-v6.zip`, 930.509.434 byte, sha256 `3d24fd2b53f029e8e958f7c9f6be4a26b10a88d72ee39e80a081b2fe777e5166`, non firmato, 15 membri, flash da TWRP, con l'`update-binary` di LineageOS 22.2. Sorgente: `lineage-24.0-20261223-r2-UNOFFICIAL-lilac-mirvora.zip` (Android 17, build `user`, kernel 4.4.302 con KernelSU), sha256 `faeda4e4ec6e5e7c8edb6b8e5210912e2f46d5ee2be83d34a6195f1b55566c10`, con il boot `lineage-24.0-20261223-r2-boot-vanilla-lilac.img`, sha256 `c865af43583db9b7f8f443616fd7c33127fed7252c434d7364fa78021d5ad730`. Unica recovery: `twrp-3.7.1_12-0-20250728-lilac.img`.
+
+### Stabilità
+- **Limite di carica**: al limite l'HAL della sorgente sospende l'ingresso USB, Android si vede a batteria e il wakelock veniva rilasciato. Il servizio imposta anche il limite nativo Sony, un punto sotto quello di Android, che ferma solo la batteria; il wakelock segue la presenza del cavo. Il limite si può impostare dal 40%.
+- **Crash**: un errore fatale di `init` riavvia Android invece di fermarsi in recovery; niente memory dump nè ripristino di fabbrica automatico.
+- **Rete mobile**: controllo di connettività riattivato verso Cloudflare. Senza traffico il servizio riaggancia i dati dopo circa 20 secondi, rifà la registrazione radio dopo 1 minuto e riavvia dopo 10 minuti, al massimo una volta ogni 6 ore.
+- **Tailscale**: controllo continuo con tempo massimo sulla CLI; il demone riparte se resta scollegato con internet funzionante.
+- **Traccia dei guasti** in `/data/adb/appliance/log`: log a rotazione, motivo del riavvio e pstore degli ultimi 5 avvii.
+
+### Novità
+- **KernelSU ufficiale** 3.3.2 (32776) al posto di KernelSU-Next, la cui firma non è accettata dal kernel della 24.0. Servizi in `u:r:ksu:s0`; root di adb con la funzione `adb_root` di KernelSU, perchè `adbd` di una build `user` lo rifiuta.
+- **OpenSSH riparato**, non configurato e senza chiavi: `libssh.so` e `sshd` ricompilati con SHA-384/512 e senza il limite che bloccava `poll`. L'accesso SSH pronto all'uso resta quello di Tailscale.
+- **Torcia a 200 mA** per LED, il massimo del device tree.
+- **Spazio dati extra** nella partizione system oltre i 2200 MiB, montato in `Extra` nella memoria interna (circa 2,6 GiB), senza ripartizionare. Si perde installando un'altra ROM.
+- **Impostazioni**: tolte le funzioni dichiarate "stampa" e "gestore credenziali", rimaste senza la loro app. La prima è la causa probabile del blocco di Impostazioni aprendo le preferenze Bluetooth nella v5.
+- **Animazioni** tutte spente, comprese tastiera e gesto indietro.
+
+### Debloat
+- File di system da 2.167.311.277 a 1.652.073.032 byte, di vendor da 458.499.608 a 410.969.123. Tolti da system 2018 file e 209 cartelle, da vendor 47 file; file APK, overlay compresi, da 186 a 103, nessuno di Google.
+- Oltre alle liste della v5: WebView a 32 bit, dizionari della tastiera, ArtFilterCamera e SoundPhotoCamera, ImsServiceEntitlement, sfondo, strumenti di profilazione, vim, recovery di serie, librerie orfane e demoni senza utilizzatori (CAS, clearkey, DPM, `tui_comm`, `qteeconnector`, `qdutils_disp`).
+- **Solo zygote a 64 bit**: le app a 32 bit non si installano più. `--keep-32bit` ricostruisce la ROM con entrambi.
+- **Widevine** resta e parte solo quando un'app lo chiede.
+
+### Verifiche fatte
+- Andata e ritorno sullo zip: ogni file di system e vendor confrontato con la sorgente per contenuto, modo, proprietario ed etichetta. Ci sono solo le differenze previste. File aggiunti uguali a quelli del repository, manifest VINTF valido, nessun servizio rimasto attivo senza il suo binario.
+- `system.img` 1.694.543.872 byte, `vendor.img` 409.624.576; la scrittura di system finisce a 1616 MiB, senza comandi `erase`.
+- `boot.img`: cambia solo la riga di comando nell'header, con id ricalcolato.
+- In un contenitore arm64 con i binari della ROM: servizio `appliance` e recupero della rete con comandi simulati, spazio extra su una partizione finta, controllo di Tailscale, OpenSSH con chiavi ed25519 ed ecdsa-384.
+- **Non provata sul telefono.** Da verificare al primo avvio: avvio con il solo zygote a 64 bit, servizi in `u:r:ksu:s0`, root di adb, ritorno in Android dopo un panic del kernel, limite di carica, torcia, spazio extra, VoLTE, NFC, fotocamera e pagina Bluetooth.
+
+### Flash
+TWRP, backup, Format Data (obbligatorio: cambiano base e chiavi), `adb sideload`. Se il telefono non si avvia si torna in TWRP e si ricostruisce con `--keep-32bit`.
+
+---
 ## v5: LineageOS 23.2 (Android 16), autoconfigurata (build su Windows, 14/12/26)
 
 La v5 riparte dalla sorgente 23.2 e riprende quanto fatto nella v4: la base Android è diversa, quindi le liste e gli script sono riscritti sui percorsi della 23.2 invece di modificare lo zip v4.

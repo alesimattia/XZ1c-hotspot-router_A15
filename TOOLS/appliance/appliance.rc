@@ -1,10 +1,11 @@
-# Servizio di autoconfigurazione della ROM: root nel dominio su, che init può assegnare sulle build
-# userdebug (allow init su:process transition); non è oneshot, quindi init lo riavvia se termina.
+# Servizio di autoconfigurazione della ROM: root nel dominio di KernelSU, che il driver nel kernel
+# crea all'avvio e rende raggiungibile da init (nelle build user il dominio su non lo è). Non è
+# oneshot, quindi init lo riavvia se termina.
 service appliance /system/bin/sh /system/etc/appliance/appliance.sh
     class late_start
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:ksu:s0
     disabled
 
 on property:sys.boot_completed=1

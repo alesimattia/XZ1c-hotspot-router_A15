@@ -3,7 +3,8 @@
 """
 Orchestratore end-to-end della ROM appliance-hotspot lilac. Identico su macOS e Windows: le
 differenze di piattaforma stanno in rom_toolchain.py, le modifiche alle immagini in
-appliance_system.py (base), tailscale_system.py (Tailscale nativo) e imou_gateway.py (gateway).
+appliance_system.py (base), image_patches.py (contenuto di binari e APK), openssh_system.py (OpenSSH),
+tailscale_system.py (Tailscale nativo) e imou_gateway.py (gateway).
 
 Non chiamarlo a mano: usa gli entry point
     macOS   ->  bash TOOLS/build-rom.sh   <sorgente>
@@ -14,12 +15,12 @@ Pipeline (build completa):
   0) asset di terzi                     (download o cache, verifica sha256)
   1) sorgente                           (cartella usata così com'è, zip estratto con zipfile)
   2) brotli -d  system/vendor .dat.br   -> .dat -> sdat2img -> EXTRACTED/{system,vendor}.img
-  3) system: debloat + servizio appliance + Tailscale + gateway
-  4) vendor: componenti SO-02K tolti, FBE spenta (la variante -fbe la lascia)
-  5) e2fsck -fyD  ->  resize2fs -M  ->  e2fsck -fy
+  3) system: modifiche a binari e APK, debloat, servizio appliance, OpenSSH, Tailscale, gateway
+  4) vendor: modifiche ai binari, debloat, solo zygote a 64 bit, FBE spenta (la variante -fbe la lascia)
+  5) e2fsck -fyD  ->  resize2fs -M  ->  e2fsck -fy, con il limite di dimensione di system
   6) img2simg -> img2sdat (v4) -> brotli -q9
-  7) boot.img con kernelsu.allow_shell=1, update-binary della 22.2, staging in EXTRACTED/stage,
-     zip (store, non firmato)
+  7) boot.img (della sorgente o di --boot) con i parametri del kernel, TWRP, update-binary della
+     22.2, staging in EXTRACTED/stage, zip (store, non firmato)
 
 Con --repack-only si salta 0-4 e si ripacchettizzano le immagini già presenti in EXTRACTED/.
 """
@@ -33,7 +34,9 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import appliance_system as app  # noqa: E402
 import boot_patch  # noqa: E402
+import image_patches  # noqa: E402
 import imou_gateway as gateway  # noqa: E402
+import openssh_system  # noqa: E402
 import tailscale_system  # noqa: E402
 from rom_assets import fetch_assets, sha256_of  # noqa: E402
 from rom_toolchain import Toolchain, ToolchainError  # noqa: E402
@@ -50,11 +53,19 @@ ZIP_MEMBERS = ["META-INF", "install", "system.new.dat.br", "system.transfer.list
 SRC_NEEDED = ["system.new.dat.br", "system.transfer.list", "vendor.new.dat.br",
               "vendor.transfer.list", "boot.img"]
 
-# update-binary di LineageOS 22.2 lilac (20260427): quello della 23.2 è linkato con la bionic di
-# Android 16, che va in abort ("arc4random data MADV_WIPEONFORK failed") sul kernel 4.4 della TWRP,
+# update-binary di LineageOS 22.2 lilac (20260427): quello della sorgente è linkato con la bionic di
+# Android 16 o successivo, che va in abort ("arc4random data MADV_WIPEONFORK failed") sul kernel 4.4 della TWRP,
 # privo di MADV_WIPEONFORK (Linux 4.14). L'updater-script usa solo comandi che la 22.2 conosce.
 UPDATE_BINARY = os.path.join(TOOLS, "updater", "update-binary")
 UPDATE_BINARY_SHA256 = "9e37418677d4a274e87c92a34920a521b303dc96d46d85e646c3cf5800075195"
+
+# Unica recovery della ROM, scritta su FOTAKernel; --twrp ne indica un'altra.
+TWRP_IMAGE = os.path.join(ROOT, "twrp-3.7.1_12-0-20250728-lilac.img")
+TWRP_SHA256 = "260e8a41cd1e58d19b199bb0bf04aeef6ad63739dc31c8170f5bd474c0191a1a"
+
+# Oltre questo punto della partizione system il servizio appliance tiene lo spazio dati extra
+# (EXTRA_SPACE_OFFSET in appliance/appliance.sh): una ROM più grande lo sovrascriverebbe.
+SYSTEM_IMAGE_LIMIT = 2200 * 1024 * 1024
 
 TWRP_ANCHOR = 'package_extract_file("boot.img", "/dev/block/bootdevice/by-name/boot");'
 TWRP_ADD = ('\nui_print("Flashing TWRP recovery to FOTAKernel...");\n'
@@ -143,11 +154,21 @@ def pack_image(tc, img, part, out_name="out"):
     return br, os.path.join(out, f"{part}.transfer.list")
 
 
+def check_system_size(img):
+    """Ferma la build se system.img invaderebbe lo spazio dati extra."""
+    size = os.path.getsize(img)
+    if size > SYSTEM_IMAGE_LIMIT:
+        raise ToolchainError(f"system.img di {size} byte oltre il limite di {SYSTEM_IMAGE_LIMIT}: "
+                             "invaderebbe lo spazio dati extra")
+    print(f"  spazio libero prima dei dati extra: {(SYSTEM_IMAGE_LIMIT - size) // 1048576} MiB")
+
+
 # ------------------------------------------------------------- 7) staging -----
-def prepare_stage(src_dir, twrp=None, boot_args=None):
-    """Copia META-INF, install e boot.img (con i parametri del kernel aggiunti) nello stage, mette
-    al posto dell'update-binary della sorgente quello di UPDATE_BINARY (solo con lo sha256 atteso) e,
-    se richiesto, aggiunge la TWRP con il suo flash su FOTAKernel. src_dir=None riusa lo stage."""
+def prepare_stage(src_dir, twrp, boot=None, boot_args=None):
+    """Copia META-INF, install e boot.img (quello di boot, se indicato, con i parametri del kernel
+    aggiunti) nello stage, mette al posto dell'update-binary della sorgente quello di UPDATE_BINARY
+    (solo con lo sha256 atteso) e aggiunge la TWRP con il suo flash su FOTAKernel. src_dir=None riusa
+    lo stage."""
     os.makedirs(STAGE, exist_ok=True)
     if src_dir:
         for d in ("META-INF", "install"):
@@ -155,22 +176,23 @@ def prepare_stage(src_dir, twrp=None, boot_args=None):
             if os.path.isdir(dst):
                 shutil.rmtree(dst)
             shutil.copytree(os.path.join(src_dir, d), dst)
+        boot_source = os.path.join(src_dir, "boot.img")
+        if boot:
+            boot_patch.check_same_kernel(boot_source, boot)
+            boot_source = boot
         boot_dest = os.path.join(STAGE, "boot.img")
+        print(f"  boot.img da {boot_source}")
         if boot_args:
-            print(f"  boot.img: {boot_patch.patch_cmdline(os.path.join(src_dir, 'boot.img'), boot_dest, boot_args)}")
+            print(f"  riga di comando: {boot_patch.patch_cmdline(boot_source, boot_dest, boot_args)}")
         else:
-            shutil.copy2(os.path.join(src_dir, "boot.img"), boot_dest)
+            shutil.copy2(boot_source, boot_dest)
             print("  boot.img invariato")
     if not os.path.isfile(UPDATE_BINARY) or sha256_of(UPDATE_BINARY) != UPDATE_BINARY_SHA256:
         raise ToolchainError(f"{UPDATE_BINARY} assente o con sha256 diverso da quello atteso")
     shutil.copyfile(UPDATE_BINARY, os.path.join(STAGE, "META-INF", "com", "google", "android", "update-binary"))
     print("  update-binary: quello di LineageOS 22.2, compatibile con il kernel della TWRP")
-    twrp_dest = os.path.join(STAGE, "twrp.img")
-    if twrp:
-        shutil.copy2(twrp, twrp_dest)
-        patch_updater_script(os.path.join(STAGE, "META-INF", "com", "google", "android", "updater-script"))
-    elif os.path.exists(twrp_dest):
-        os.remove(twrp_dest)
+    shutil.copy2(twrp, os.path.join(STAGE, "twrp.img"))
+    patch_updater_script(os.path.join(STAGE, "META-INF", "com", "google", "android", "updater-script"))
     for part in ("system", "vendor"):
         open(os.path.join(STAGE, f"{part}.patch.dat"), "wb").close()
 
@@ -183,9 +205,7 @@ def stage_parts(packed):
 
 
 def zip_stage(out_zip):
-    members = list(ZIP_MEMBERS)
-    if os.path.exists(os.path.join(STAGE, "twrp.img")):
-        members.append("twrp.img")
+    members = ZIP_MEMBERS + ["twrp.img"]
     missing = [m for m in members if not os.path.exists(os.path.join(STAGE, m))]
     if missing:
         raise ToolchainError(f"staging incompleto, mancano: {', '.join(missing)}")
@@ -238,7 +258,8 @@ def main():
     ap = argparse.ArgumentParser(description="Build della ROM appliance-hotspot lilac (macOS/Windows).")
     ap.add_argument("src", nargs="?", help="zip OTA sorgente (variante KSU) o sua cartella estratta")
     ap.add_argument("-o", "--out", help="zip di output (default: dal nome della sorgente)")
-    ap.add_argument("--twrp", help="img TWRP da flashare su FOTAKernel (opzionale)")
+    ap.add_argument("--boot", help="boot.img al posto di quello della sorgente, con lo stesso kernel")
+    ap.add_argument("--twrp", help="img TWRP al posto di quella del repository")
     ap.add_argument("--work", help="directory di lavoro (default: temp di sistema)")
     ap.add_argument("--repack-only", action="store_true",
                     help="salta sorgente e modifiche: ripacchettizza EXTRACTED/*.img")
@@ -247,16 +268,23 @@ def main():
     ap.add_argument("--fbe-variant", action="store_true",
                     help="produce anche lo zip -fbe con la cifratura di serie")
     ap.add_argument("--no-boot-patch", action="store_true",
-                    help="boot.img invariato (niente kernelsu.allow_shell=1)")
+                    help="boot.img senza i parametri del kernel aggiunti dalla ROM")
+    ap.add_argument("--keep-32bit", action="store_true",
+                    help="solo diagnosi: lascia lo zygote a 32 bit, se il telefono non si avviasse senza")
     ap.add_argument("--dry-run", action="store_true", help="enumera le modifiche senza toccare nulla")
     ap.add_argument("--no-imou-gw", action="store_true",
-                    help="non aggiungere il gateway delle telecamere (go2rtc, curl, servizio imou-gw)")
+                    help="non aggiungere il gateway delle telecamere (go2rtc, servizio imou-gw)")
     a = ap.parse_args()
 
     if not a.repack_only and not a.src:
         ap.error("serve la sorgente (zip o cartella) oppure --repack-only")
     if a.fbe_variant and a.no_vendor_edit:
         ap.error("--fbe-variant e --no-vendor-edit insieme produrrebbero due zip uguali")
+
+    if not a.twrp:
+        if not os.path.isfile(TWRP_IMAGE) or sha256_of(TWRP_IMAGE) != TWRP_SHA256:
+            raise ToolchainError(f"{TWRP_IMAGE} assente o con sha256 diverso da quello atteso")
+        a.twrp = TWRP_IMAGE
 
     tc = Toolchain(TOOLS, work=a.work)
     print(tc.describe())
@@ -277,15 +305,20 @@ def main():
         step(2, "brotli -d + sdat2img")
         images = {p: to_raw_image(tc, src_dir, p) for p in ("system", "vendor")}
 
-        step(3, "system.img: debloat, servizio appliance, Tailscale, gateway")
-        n = app.apply_system(tc, images["system"], assets, a.dry_run)
+        step(3, "system.img: modifiche, debloat, servizio appliance, OpenSSH, Tailscale, gateway")
+        n = app.apply_system(tc, images["system"], assets, a.dry_run, keep_32bit=a.keep_32bit)
         print(f"  file rimossi: {n}")
+        image_patches.apply_system_patches(tc, images["system"], a.dry_run)
+        openssh_system.apply_openssh(tc, images["system"], a.dry_run)
         tailscale_system.apply_tailscale(tc, images["system"], assets, a.dry_run)
         if not a.no_imou_gw:
             gateway.apply_gateway(tc, images["system"], assets, a.dry_run)
 
-        step(4, "vendor.img: componenti SO-02K e File Based Encryption")
+        step(4, "vendor.img: modifiche, debloat, solo 64 bit e File Based Encryption")
         app.apply_vendor_debloat(tc, images["vendor"], a.dry_run)
+        image_patches.apply_vendor_patches(tc, images["vendor"], a.dry_run)
+        if not a.keep_32bit:
+            app.apply_64bit_only(tc, images, a.dry_run)
         if a.fbe_variant and not a.dry_run:
             shutil.copyfile(images["vendor"], variant_img)
             print(f"  copia per la variante -fbe: {variant_img}")
@@ -306,13 +339,14 @@ def main():
     step(5, "e2fsck -fyD + resize2fs -M")
     for img in list(images.values()) + ([variant_img] if a.fbe_variant else []):
         fsck_shrink(tc, img)
+    check_system_size(images["system"])
 
     step(6, "img2simg + img2sdat + brotli")
     packed = {p: pack_image(tc, img, p) for p, img in images.items()}
     packed_variant = pack_image(tc, variant_img, "vendor", "out_fbe") if a.fbe_variant else None
 
     step(7, "boot, staging e zip")
-    prepare_stage(src_dir, a.twrp, boot_args)
+    prepare_stage(src_dir, a.twrp, a.boot, boot_args)
     stage_parts(packed)
     zips = [zip_stage(out_zip)]
     if packed_variant:

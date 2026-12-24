@@ -6,7 +6,7 @@ un file diverso da quello verificato. Il manager KernelSU sta nel repository, in
 scaricano dalla fonte ufficiale nella cache EXTRACTED/assets, perchè alcuni superano i limiti di GitHub.
 
 Usato da appliance_system.py (manager KernelSU), tailscale_system.py (Tailscale) e
-imou_gateway.py (go2rtc, curl).
+imou_gateway.py (go2rtc).
 """
 import hashlib
 import os

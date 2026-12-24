@@ -1,10 +1,10 @@
-# Tailscale nativo: demone root nel dominio su, che init può assegnare sulle build userdebug;
-# non è oneshot, quindi init lo riavvia se lo script di sorveglianza termina.
+# Tailscale nativo: demone root nel dominio di KernelSU, l'unico con pieni poteri che init raggiunge
+# nelle build user; non è oneshot, quindi init lo riavvia se lo script di sorveglianza termina.
 service tailscaled /system/bin/sh /system/etc/tailscale/tailscaled.sh
     class late_start
     user root
     group root
-    seclabel u:r:su:s0
+    seclabel u:r:ksu:s0
     disabled
 
 on property:sys.boot_completed=1
