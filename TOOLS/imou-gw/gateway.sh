@@ -35,12 +35,15 @@ log_message() {
 
 # Rilegge gateway.env solo quando cambia, ripartendo dai default; al cambio il firewall si ricostruisce.
 load_config() {
-    signature=$(cksum "$CONFIG_FILE" 2>/dev/null)
-    if [ -n "$config_loaded" ] && [ "$signature" = "$config_signature" ]; then
+    config_text=
+    if [ -r "$CONFIG_FILE" ]; then
+        config_text=$(<"$CONFIG_FILE")
+    fi
+    if [ -n "$config_loaded" ] && [ "$config_text" = "$loaded_text" ]; then
         return
     fi
     config_loaded=1
-    config_signature=$signature
+    loaded_text=$config_text
     set_defaults
     if [ -f "$CONFIG_FILE" ]; then
         . "$CONFIG_FILE"
@@ -49,15 +52,15 @@ load_config() {
     log_message "configurazione caricata"
 }
 
-# Interfaccia dell'hotspot in esercizio, dallo stato del Tethering con la tabella local_network
-# come riserva; vuota se l'hotspot è spento.
+# Mette in hotspot_interface l'interfaccia dell'hotspot in esercizio, dallo stato del Tethering con la
+# tabella local_network come riserva; vuota se l'hotspot è spento.
 find_hotspot_interface() {
-    interface_name=$(tethered_wifi_interface)
-    if [ -z "$interface_name" ]; then
-        interface_name=$(ip -4 route show table "$LOCAL_NETWORK_TABLE" 2>/dev/null \
+    update_tethered_interface
+    hotspot_interface=$tethered_interface
+    if [ -z "$hotspot_interface" ]; then
+        hotspot_interface=$(ip -4 route show table "$LOCAL_NETWORK_TABLE" 2>/dev/null \
             | grep -v "^$FIXED_NETWORK " | sed -E -n 's/.* dev ((wlan|softap|ap)[0-9]+) .*/\1/p' | head -n 1)
     fi
-    echo "$interface_name"
 }
 
 # Aggiunge indirizzo, route nella tabella local_network e regola di priorità più alta di
@@ -66,7 +69,8 @@ find_hotspot_interface() {
 ensure_fixed_subnet() {
     hotspot_interface=$1
     address_added=1
-    if ! ip -4 addr show dev "$hotspot_interface" | grep -q " $FIXED_GATEWAY/"; then
+    interface_addresses=$(ip -4 addr show dev "$hotspot_interface")
+    if [ "${interface_addresses#*" $FIXED_GATEWAY/"}" = "$interface_addresses" ]; then
         ip addr add "$FIXED_GATEWAY/$FIXED_PREFIX_LENGTH" dev "$hotspot_interface" \
             && log_message "indirizzo $FIXED_GATEWAY aggiunto a $hotspot_interface"
         address_added=0
@@ -78,7 +82,8 @@ ensure_fixed_subnet() {
     fi
     ip route replace "$FIXED_NETWORK" dev "$hotspot_interface" table "$LOCAL_NETWORK_TABLE" \
         proto static scope link src "$FIXED_GATEWAY"
-    if ! ip rule show | grep -q "to $FIXED_NETWORK lookup"; then
+    routing_rules=$(ip rule show)
+    if [ "${routing_rules#*"to $FIXED_NETWORK lookup"}" = "$routing_rules" ]; then
         ip rule add to "$FIXED_NETWORK" lookup "$LOCAL_NETWORK_TABLE" priority "$RULE_PRIORITY" \
             && log_message "regola to $FIXED_NETWORK lookup $LOCAL_NETWORK_TABLE aggiunta"
     fi
@@ -120,11 +125,19 @@ ensure_firewall() {
 
 # Vero se il PID salvato è ancora un processo go2rtc.
 is_go2rtc_running() {
-    go2rtc_pid=$(cat "$GO2RTC_PID_FILE" 2>/dev/null)
-    [ -n "$go2rtc_pid" ] && grep -q go2rtc "/proc/$go2rtc_pid/cmdline" 2>/dev/null
+    read_file "$GO2RTC_PID_FILE"
+    go2rtc_pid=$file_value
+    if [ -z "$go2rtc_pid" ]; then
+        return 1
+    fi
+    read_file "/proc/$go2rtc_pid/comm"
+    [ "${file_value#go2rtc}" != "$file_value" ]
 }
 
 stop_go2rtc() {
+    if [ ! -f "$GO2RTC_PID_FILE" ]; then
+        return
+    fi
     if is_go2rtc_running; then
         kill "$(cat "$GO2RTC_PID_FILE")"
         log_message "go2rtc fermato"
@@ -153,7 +166,7 @@ log_message "gateway avviato da $0 (contesto $(cat /proc/self/attr/current 2>/de
 
 while true; do
     load_config
-    hotspot_interface=$(find_hotspot_interface)
+    find_hotspot_interface
     if [ -n "$hotspot_interface" ]; then
         if ensure_fixed_subnet "$hotspot_interface"; then
             stop_go2rtc

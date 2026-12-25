@@ -5,7 +5,7 @@ La ROM parte da una build LineageOS per lilac, con le licenze e le note dei suoi
 componenti che la ROM aggiunge.
 
 Componente                         Versione   Licenza                 Sorgente
-Tailscale (tailscaled, tailscale)  1.106.5    BSD-3-Clause            https://github.com/tailscale/tailscale/tree/v1.106.5
+Tailscale (tailscaled, tailscale)  1.106.6    BSD-3-Clause            https://github.com/tailscale/tailscale/tree/v1.106.6
 go2rtc                             1.10.0     MIT                     https://github.com/AlexxIT/go2rtc/tree/v1.10.0
 Manager KernelSU, ksud, libadbroot 3.3.2-9    GPL-3.0                 https://github.com/tiann/KernelSU/tree/dc48a9d7
 OpenSSH (libssh.so, sshd)          9.0p1      BSD e simili            https://github.com/LineageOS/android_external_openssh/tree/60ca88651d39f699932f63d41409facc18c5ad19
@@ -13,7 +13,7 @@ OpenSSH (libssh.so, sshd)          9.0p1      BSD e simili            https://gi
 OpenSSH è quello della LineageOS di partenza: la ROM ne sostituisce due file, ricompilati dallo stesso
 sorgente con le due correzioni descritte in TOOLS/openssh/build_openssh.py.
 
-Script dei servizi appliance, tailscaled e imou-gw e helper TetherCtl: sorgenti nel repository
-della ROM (cartella TOOLS).
+Script dei servizi appliance, appliance-torch, tailscaled e imou-gw e helper TetherCtl: sorgenti nel repository
+della ROM, https://github.com/alesimattia/XZ1c-hotspot-router_A15 (cartella TOOLS).
 
 Seguono, nell'ordine: licenza di Tailscale, di go2rtc, di KernelSU (GPL-3.0) e di OpenSSH.

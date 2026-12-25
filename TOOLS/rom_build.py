@@ -13,8 +13,9 @@ dove <sorgente> è lo zip OTA della variante KSU o la sua cartella già estratta
 
 Pipeline (build completa):
   0) asset di terzi                     (download o cache, verifica sha256)
-  1) sorgente                           (cartella usata così com'è, zip estratto con zipfile)
-  2) brotli -d  system/vendor .dat.br   -> .dat -> sdat2img -> EXTRACTED/{system,vendor}.img
+  1) sorgente                           (cartella usata così com'è, zip estratto in EXTRACTED/<nome>)
+  2) brotli -d  system/vendor .dat.br   -> .dat -> sdat2img -> immagini originali in EXTRACTED/<nome>,
+     copiate in EXTRACTED/{system,vendor}.img: le modifiche toccano solo le copie
   3) system: modifiche a binari e APK, debloat, servizio appliance, OpenSSH, Tailscale, gateway
   4) vendor: modifiche ai binari, debloat, solo zygote a 64 bit, FBE spenta (la variante -fbe la lascia)
   5) e2fsck -fyD  ->  resize2fs -M  ->  e2fsck -fy, con il limite di dimensione di system
@@ -85,9 +86,15 @@ def run_helper(script, *args):
 
 
 # ---------------------------------------------------------------- 1) sorgente --
-def prepare_source(src, work):
-    """Cartella della sorgente: quella indicata se è già estratta, altrimenti lo zip estratto in
-    <work>/src. La cartella dell'utente non si modifica nè si cancella."""
+def source_name(src):
+    """Nome della sorgente senza cartelle nè estensione dello zip."""
+    name = os.path.basename(os.path.normpath(src))
+    return name[:-4] if name.lower().endswith(".zip") else name
+
+
+def prepare_source(src, dest):
+    """Cartella della sorgente: quella indicata se è già estratta, altrimenti lo zip estratto in dest.
+    La cartella dell'utente non si modifica nè si cancella."""
     if os.path.isdir(src):
         missing = [n for n in SRC_NEEDED + ["META-INF", "install"]
                    if not os.path.exists(os.path.join(src, n))]
@@ -95,7 +102,6 @@ def prepare_source(src, work):
             raise ToolchainError(f"la cartella sorgente non contiene: {', '.join(missing)}")
         print(f"  sorgente estratta: {src}")
         return src
-    dest = os.path.join(work, "src")
     if os.path.isdir(dest):
         shutil.rmtree(dest)
     os.makedirs(dest)
@@ -112,10 +118,12 @@ def prepare_source(src, work):
 
 
 # ------------------------------------------------- 2) .dat.br -> raw ext4 ---
-def to_raw_image(tc, src_dir, part):
+def to_raw_image(tc, src_dir, part, dest_dir):
+    """Immagine ext4 originale di una partizione in dest_dir e sua copia da modificare in EXTRACTED;
+    ritorna il percorso della copia."""
     br = os.path.join(src_dir, f"{part}.new.dat.br")
     dat = os.path.join(tc.work, f"{part}.new.dat")
-    img = os.path.join(EXTRACTED, f"{part}.img")
+    img = os.path.join(dest_dir, f"{part}.img")
     print(f"  {part}: brotli -d")
     tc.brotli_decompress(br, dat)
     print(f"  {part}: sdat2img -> {img}")
@@ -124,7 +132,9 @@ def to_raw_image(tc, src_dir, part):
     run_helper("sdat2img.py", os.path.join(src_dir, f"{part}.transfer.list"), dat, img)
     os.remove(dat)
     print(f"  {part}.img = {os.path.getsize(img)} byte")
-    return img
+    copy = os.path.join(EXTRACTED, f"{part}.img")
+    shutil.copyfile(img, copy)
+    return copy
 
 
 # ------------------------------------------------------- 5) fsck + shrink -----
@@ -240,9 +250,7 @@ def patch_updater_script(path):
 
 def default_output(src):
     """Nome dello zip dal nome della sorgente, senza i marcatori della build originale."""
-    stem = os.path.basename(os.path.normpath(src))
-    if stem.lower().endswith(".zip"):
-        stem = stem[:-4]
+    stem = source_name(src)
     for marker in ("-UNOFFICIAL", "-KSU", "-lilac"):
         stem = stem.replace(marker, "")
     return os.path.join(ROOT, f"{stem}-lilac-appliance-KSU-debloat.zip")
@@ -300,10 +308,12 @@ def main():
         assets = fetch_assets(assets_list)
 
         step(1, "sorgente")
-        src_dir = prepare_source(a.src, tc.work)
+        pristine_dir = os.path.join(EXTRACTED, source_name(a.src))
+        src_dir = prepare_source(a.src, pristine_dir)
+        os.makedirs(pristine_dir, exist_ok=True)
 
         step(2, "brotli -d + sdat2img")
-        images = {p: to_raw_image(tc, src_dir, p) for p in ("system", "vendor")}
+        images = {p: to_raw_image(tc, src_dir, p, pristine_dir) for p in ("system", "vendor")}
 
         step(3, "system.img: modifiche, debloat, servizio appliance, OpenSSH, Tailscale, gateway")
         n = app.apply_system(tc, images["system"], assets, a.dry_run, keep_32bit=a.keep_32bit)

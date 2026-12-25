@@ -40,8 +40,8 @@ ensure_log_capture() {
     logcat_pid=$!
 }
 
-# Valore grezzo del sensore che guida le protezioni Sony: a 57 °C spegne il tethering, a 73 il
-# telefono.
+# Valore grezzo del sensore che guida le protezioni Sony: a 65 °C spegne il tethering (57 nella
+# sorgente, vedi image_patches.py), a 73 il telefono.
 device_temperature() {
     if [ -z "$thermal_node" ]; then
         for zone in /sys/class/thermal/thermal_zone*; do

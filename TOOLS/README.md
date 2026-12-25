@@ -4,9 +4,10 @@ Produce, dalla LineageOS 24.0 (Android 17) per Xperia XZ1 Compact `lilac`, uno z
 
 ## Cosa fa la ROM da sola al primo avvio
 
-| Servizio (init, root, dominio su) | Cosa fa |
+| Servizio (init, root, dominio di KernelSU) | Cosa fa |
 |---|---|
-| `appliance` | provisioning senza procedura guidata; NTP e localizzazione senza Google, controllo di connettività verso Cloudflare; animazioni a zero; KernelSU e root di adb, anche via TCP 5555 con firewall (porta raggiungibile solo da `lo`, `tailscale0` e hotspot); hotspot sempre acceso (banda 2,4 GHz, nessuno spegnimento automatico); dati mobili accesi e recuperati se smettono di passare traffico; telefono sveglio finchè il cavo è collegato; limite di carica; spazio dati extra; traccia dei guasti |
+| `appliance` | provisioning senza procedura guidata; NTP senza Google, controllo di connettività verso Cloudflare; aggiornamenti automatici del sistema spenti; animazioni a zero; KernelSU e root di adb, anche via TCP 5555 con firewall (porta raggiungibile solo da `lo`, `tailscale0` e hotspot); hotspot sempre acceso (banda 2,4 GHz, nessuno spegnimento automatico); dati mobili accesi e recuperati se smettono di passare traffico; telefono sveglio finchè il cavo è collegato; limite di carica; spazio dati extra; traccia dei guasti |
+| `appliance-torch` | torcia senza fotocamera: porta sul LED lo stato scelto dal riquadro Torcia o dal comando `torch on`, `torch off`, e la spegne dopo 15 minuti |
 | `tailscaled` | Tailscale nativo in modalità TUN, subnet router per `192.168.69.0/24`, login con auth key da file o dall'URL aperto in Jelly; server SSH di Tailscale (`--ssh`, utente root da `/system/etc/passwd`): l'accesso lo decidono le regole `ssh` della policy del tailnet, senza chiavi nella ROM nè sul telefono; il demone riparte se perde il contatto con il control plane mentre internet funziona |
 | `imou-gw` (opzionale) | subnet fissa delle telecamere sull'hotspot, firewall delle telecamere, go2rtc per il live |
 
@@ -16,8 +17,21 @@ Configurazioni facoltative in `/data/adb/appliance/appliance.env`, `/data/adb/ta
 
 - **Rete mobile bloccata**: se risulta attiva ma non passa traffico, dopo circa 20 secondi si riagganciano i dati, dopo un minuto si rifà la registrazione del modem con l'hotspot acceso, dopo 10 minuti si riavvia il telefono, al massimo una volta ogni 6 ore. `NETWORK_RECOVERY=0` lo disattiva.
 - **Crash**: i parametri del kernel portano sempre al riavvio normale, mai a una recovery in attesa; il sistema non chiede il ripristino di fabbrica dopo crash ripetuti.
+- **Temperatura**: l'hotspot si spegne a 65 °C (57 nella sorgente). Restano invariati la riduzione del modem da 56,6 °C e gli spegnimenti del telefono a 73 °C sulla scheda e a 67 °C sulla batteria.
 - **Limite di carica**: si imposta in Impostazioni, Batteria, da 40% in su. Il servizio lo porta nel limite nativo Sony, che ferma la batteria e lascia il telefono alimentato dal cavo; quello di Android stacca l'USB.
 - **Traccia dei guasti**: in `/data/adb/appliance/log` i log dell'avvio in corso, lo stato ogni 5 minuti e i log degli ultimi 5 avvii con il motivo del riavvio.
+
+## Torcia
+
+Il LED è pilotato da un driver del kernel separato dalla fotocamera, ma la torcia di Android passa dal servizio fotocamera e senza una fotocamera funzionante non si accende. La ROM collega il riquadro Torcia e la scorciatoia della schermata di blocco direttamente al LED, 200 mA per LED. `TORCH_OFF_SECONDS` in `appliance.env` cambia lo spegnimento automatico (0 = mai): dopo che è scattato, il riquadro resta acceso fino al tocco successivo. La torcia dal tasto di accensione e quella delle altre app usano ancora la fotocamera.
+
+## Indirizzo del progetto
+
+L'indirizzo di questo repository compare in Impostazioni, Info sullo smartphone, Numero build: tenendo premuto si copia.
+
+## Lingue
+
+Le app di sistema contengono solo italiano e inglese; con un'altra lingua i testi compaiono in inglese.
 
 ## Spazio dati extra
 
@@ -48,6 +62,8 @@ TOOLS\build-rom.cmd <sorgente>
 `<sorgente>` è lo zip OTA o la sua cartella estratta. Esempio completo:
 `bash TOOLS/build-rom.sh lineage-24.0-20261223-r2-UNOFFICIAL-lilac-mirvora.zip --boot lineage-24.0-20261223-r2-boot-vanilla-lilac.img -o lineage-24.0-20261223-r2-lilac-appliance-KSU-debloat-v6.zip --work <cartella esterna>`
 
+La sorgente spacchettata, con le immagini originali `system.img` e `vendor.img`, resta in `EXTRACTED/<nome della sorgente>/`; le modifiche si fanno su copie in `EXTRACTED/`.
+
 La ROM ha la cifratura di `/data` spenta: così la TWRP, che non decifra Android 17, legge e scrive `/data`.
 
 | Opzione | Effetto |
@@ -60,7 +76,7 @@ La ROM ha la cifratura di `/data` spenta: così la TWRP, che non decifra Android
 | `--no-boot-patch` | `boot.img` senza i parametri del kernel aggiunti |
 | `--keep-32bit` | solo diagnosi: lascia lo zygote a 32 bit |
 | `--no-imou-gw` | senza il gateway delle telecamere |
-| `--repack-only` | ripacchettizza le `EXTRACTED/*.img` esistenti |
+| `--repack-only` | ripacchettizza le copie modificate `EXTRACTED/{system,vendor}.img` esistenti |
 | `--dry-run` | enumera le modifiche senza toccare nulla |
 | `--work <dir>` | cartella di lavoro (servono circa 10 GB) |
 
@@ -75,7 +91,8 @@ Lo zip non è firmato: si flasha da TWRP con Format Data (obbligatorio venendo d
 | `rom_toolchain.py` | il COME: binari per piattaforma e primitive debugfs (scrittura con verifica, label SELinux, cartelle, rimozioni) |
 | `rom_assets.py` | binari di terzi accettati solo con lo sha256 atteso: il manager KernelSU committato in `TOOLS`, gli altri scaricati in `EXTRACTED/assets` |
 | `appliance_system.py` | il COSA di base: liste di debloat di system e vendor, KernelSU, servizio `appliance`, `build.prop`, solo 64 bit, FBE |
-| `image_patches.py` | modifiche al contenuto di binari e APK: limite di carica da 40%, WebView a 64 bit, dizionari, sfondo, HAL di carica, torcia a 200 mA |
+| `image_patches.py` | modifiche al contenuto di binari e APK: limite di carica da 40%, WebView a 64 bit, dizionari, sfondo, torcia di SystemUI senza fotocamera, lingue, HAL di carica, torcia a 200 mA, limite termico dell'hotspot |
+| `resource_table.py` | riduzione di una tabella `resources.arsc` ad alcune lingue, senza cambiare gli ID delle risorse |
 | `openssh_system.py`, `openssh/` | OpenSSH riparato: script di ricompilazione e binari |
 | `tailscale_system.py` | Tailscale nativo |
 | `imou_gateway.py` | gateway delle telecamere |
@@ -100,7 +117,7 @@ Differenze di piattaforma, tutte in `rom_toolchain.py`: percorsi dei binari e fo
 
 | Componente | Versione | Licenza | Sorgente |
 |---|---|---|---|
-| Tailscale (`tailscaled`, `tailscale`) | 1.106.5 | BSD-3-Clause | https://github.com/tailscale/tailscale |
+| Tailscale (`tailscaled`, `tailscale`) | 1.106.6 | BSD-3-Clause | https://github.com/tailscale/tailscale |
 | go2rtc | 1.10.0 | MIT | https://github.com/AlexxIT/go2rtc |
 | Manager KernelSU con `ksud` | 3.3.2-9 (32776) | GPL-3.0 | https://github.com/tiann/KernelSU/tree/dc48a9d7 |
 | OpenSSH (`libssh.so`, `sshd`) | 9.0p1 | BSD e simili | https://github.com/LineageOS/android_external_openssh |

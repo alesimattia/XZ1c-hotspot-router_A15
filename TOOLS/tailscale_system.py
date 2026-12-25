@@ -24,21 +24,23 @@ from rom_toolchain import ToolchainError
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 SOURCE_DIR = os.path.join(TOOLS, "tailscale")
 
-TAILSCALE_VERSION = "1.106.5"
+TAILSCALE_VERSION = "1.106.6"
 TAILSCALE = Asset(
     "tailscale",
     f"https://pkgs.tailscale.com/stable/tailscale_{TAILSCALE_VERSION}_arm64.tgz",
-    "1b73d75f98f3cbc86783b6a8354e1c1935946b025703311cf3dee2ba473b0c14",
+    "76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28",
     f"tailscale_{TAILSCALE_VERSION}_arm64.tgz",
     members={
         f"tailscale_{TAILSCALE_VERSION}_arm64/tailscaled":
-            "d2f50bb6fcb8cc2cfa74bbae3413babb16c88d0e5d2af7412d60e4afa6a0ddaa",
+            "f0e9465e0ecf2fdc7a2761de795f2038f71c713042f070fc2051dde86f562174",
         f"tailscale_{TAILSCALE_VERSION}_arm64/tailscale":
-            "7fcd46e84d1740b4226b261e1662b6dc511c75e7f270cff5eb8077df79522834",
+            "d260234fea46a964294aa893207d5b1ad8c38e04f5a025a70487ffc3ad53967b",
     })
 ASSETS = [TAILSCALE]
 
 TAILSCALE_DIR = "/system/etc/tailscale"
+# tailscaled.sh legge lo stato del nodo dal socket del demone con il curl della sorgente
+SYSTEM_CURL = "/system/bin/curl"
 # (sorgente in TOOLS/tailscale, destinazione, modo, cartella da cui prendere la label)
 SCRIPT_FILES = [
     ("tailscaled.sh", f"{TAILSCALE_DIR}/tailscaled.sh", "0100755", "/system/etc"),
@@ -58,6 +60,8 @@ def apply_tailscale(tc, img, assets, dry_run=False, log=print):
     """Aggiunge binari, servizio e CLI di Tailscale a system.img."""
     if tc.exists(img, TAILSCALE_DIR):
         raise ToolchainError(f"{TAILSCALE_DIR} esiste già: immagine già processata")
+    if not tc.exists(img, SYSTEM_CURL):
+        raise ToolchainError(f"{SYSTEM_CURL} assente nella sorgente: tailscaled.sh lo usa")
     for existing in ("/system/bin/tailscale", "/system/etc/resolv.conf"):
         if tc.exists(img, existing):
             raise ToolchainError(f"{existing} esiste già nella sorgente: da verificare prima di sostituirlo")

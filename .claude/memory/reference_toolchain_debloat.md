@@ -12,13 +12,14 @@ Debloat e repack dell'OTA block-based LineageOS 24.0 per `lilac`: brotli → spa
 - `rom_toolchain.py`: il COME. Primitive debugfs (`write_file`, `replace_file`/`replace_bytes` che conservano modo, proprietario e label, `read_bytes`, walk), fsck, shrink, brotli.
 - `rom_assets.py`: binari di terzi solo con lo sha256 atteso; KernelSU committato in `TOOLS`, gli altri in `EXTRACTED/assets`.
 - `appliance_system.py`: liste di debloat di system e vendor, KernelSU, servizio `appliance`, `build.prop`, voci VINTF, servizi negli rc, Widevine a richiesta, solo 64 bit (`apply_64bit_only`), FBE.
-- `image_patches.py`: contenuto di binari e APK (limite di carica da 40%, WebView a 64 bit, dizionari, sfondo, HAL di carica, torcia 200 mA). `rebuild_apk` conserva il blocco firma: gli APK di sistema si caricano senza riverifica del contenuto.
+- `image_patches.py`: contenuto di binari e APK (limite di carica da 40%, WebView a 64 bit, dizionari, sfondo, torcia di SystemUI senza fotocamera, solo italiano e inglese, HAL di carica, torcia 200 mA, limite termico dell'hotspot). Un APK con dex modificato perde il codice precompilato: la sua cartella `oat` va in `EXTRA_DIRS`. `rebuild_apk` conserva il blocco firma: gli APK di sistema si caricano senza riverifica del contenuto.
+- `resource_table.py`: `resources.arsc` ridotta ad alcune lingue: toglie i blocchi `ResTable_type`, aggiorna `typesCount`, i testi inutilizzati puntano a una stringa vuota; indici e ID invariati. Non applicabile agli APK dentro gli APEX (contenuto firmato).
 - `openssh_system.py`, `openssh/`: `libssh.so` e `sshd` ricompilati (SHA-384/512 assenti da `config.h`; sandbox con `RLIMIT_NOFILE` 0 che rompe `poll`); `build_openssh.py` li rifà con un NDK.
 - `tailscale_system.py` ([[reference-tailscale-native-android]]), `imou_gateway.py` (`--no-imou-gw` lo esclude), `boot_patch.py` (cmdline e versione del kernel), `tetherctl/` ([[reference-hotspot-tethering-a16]]).
-- `appliance/`: `appliance.sh` (ciclo), `common.sh` (incluso da tutti i servizi), `network.sh` (recupero della rete mobile), `diagnostics.sh` (log su file). `licenses/`: testi composti in `THIRD_PARTY_NOTICES.txt`.
+- `appliance/`: `appliance.sh` (ciclo), `torch.sh` e `torch-command.sh` (torcia), `common.sh` (incluso da tutti i servizi; `read_file` e `update_tethered_interface` evitano di lanciare programmi a ogni giro), `network.sh` (recupero della rete mobile), `diagnostics.sh` (log su file). `licenses/`: testi composti in `THIRD_PARTY_NOTICES.txt`.
 - Helper OTA: `sdat2img.py`, `img2sdat.py`, `img2simg.py`, `common.py`, `blockimgdiff.py`, `sparse_img.py`, `rangelib.py`; ispezione boot: `parse_bootimg.py`, `extract_ramdisk.py`, `cpio_extract.py`.
-- La shell di Android (mksh) calcola a 32 bit: byte e contatori si confrontano con `awk`.
-- Prova degli script senza telefono: contenitore arm64 con `/system` e l'apex runtime estratti dalla ROM e comandi Android finti in PATH.
+- La shell di Android (mksh) calcola a 32 bit: byte e contatori si confrontano come testo o con `awk`. `$(<file)` e `read` non lanciano programmi; `printf` non è interno.
+- Prova senza telefono: contenitore arm64 privilegiato con `system.img` montata in loop (overlay per scrivere) e i 38 `apex_payload.img` montati in `/apex` (creare i nodi `/dev/loop*`). Con `LD_LIBRARY_PATH` sulle `lib64` di art, i18n, conscrypt, os.statsd e tethering girano `dexdump`, `idmap2` e `dex2oat64 --compiler-filter=verify --abort-on-hard-verifier-error` (`-Xbootclasspath` dalle voci di tipo 3 dei `bootclasspath.pb`), che respinge un dex non valido. Script con comandi Android finti in PATH e `strace -e execve` per contare i programmi lanciati.
 
 ## Dipendenze
 - macOS: `brew install e2fsprogs brotli` (e2fsprogs keg-only, 1.47.4), python3.

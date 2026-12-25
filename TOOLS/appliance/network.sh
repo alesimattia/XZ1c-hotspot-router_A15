@@ -14,19 +14,33 @@ RADIO_CYCLE_FILE="$DATA_DIR/radio-cycle"
 REBOOT_REQUEST_FILE="$DATA_DIR/network-reboot-request"
 REBOOT_BOOT_FILE="$DATA_DIR/network-reboot-boot"
 
-# Vero se un'interfaccia dati ha ricevuto byte dall'ultima chiamata.
+# Vero se il primo numero è maggiore del secondo. Confronto come testo: più cifre, o stesse cifre e
+# ordine alfabetico successivo.
+number_greater() {
+    [ ${#1} -gt ${#2} ] || { [ ${#1} -eq ${#2} ] && [[ $1 > $2 ]]; }
+}
+
+# Vero se un'interfaccia dati già presente ha ricevuto byte dall'ultima chiamata.
 mobile_data_received() {
-    rx_now=$(for counter in /sys/class/net/rmnet_data*/statistics/rx_bytes; do
-        interface_path=${counter%/statistics/rx_bytes}
-        [ -r "$counter" ] && echo "${interface_path##*/} $(cat "$counter")"
-    done)
-    rx_grown=$(printf '%s\n--\n%s\n' "$rx_before" "$rx_now" | awk '
-        $1 == "--" { current = 1; next }
-        !current { before[$1] = $2; next }
-        ($1 in before) && $2 > before[$1] { grown = 1 }
-        END { print grown + 0 }')
+    rx_now=" "
+    rx_grown=
+    for counter in /sys/class/net/rmnet_data*/statistics/rx_bytes; do
+        read_file "$counter"
+        if [ -z "$file_value" ]; then
+            continue
+        fi
+        rx_now="$rx_now$counter=$file_value "
+        case "$rx_before" in
+            *" $counter="*)
+                previous=${rx_before#*" $counter="}
+                if number_greater "$file_value" "${previous%% *}"; then
+                    rx_grown=1
+                fi
+                ;;
+        esac
+    done
     rx_before=$rx_now
-    [ "$rx_grown" = 1 ]
+    [ -n "$rx_grown" ]
 }
 
 # Vero se la rete mobile dovrebbe funzionare: dati voluti, SIM pronta, modalità aereo spenta.

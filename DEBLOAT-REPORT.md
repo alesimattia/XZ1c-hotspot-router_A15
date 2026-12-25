@@ -1,6 +1,46 @@
 # Report: ROM appliance hotspot lilac, root KernelSU
 
 ---
+## v6b: torcia senza fotocamera, servizi più leggeri, solo italiano e inglese (build su macOS, 25/12/26)
+
+Costruita da zero dalla stessa sorgente 24.0 della v6, con lo stesso boot e la stessa recovery. Restano tutte le funzioni della v6, compreso l'avvio automatico di hotspot, dati mobili e Tailscale.
+
+**Pacchetto prodotto:** `lineage-24.0-20261223-r2-lilac-appliance-KSU-debloat-v6b.zip`, 864.517.298 byte, sha256 `c6823e8e6522279821c0e0496824b8184fe52f03914562357d6a3bced7e03024`, non firmato, 15 membri, flash da TWRP.
+
+### Novità
+- **Torcia indipendente dalla fotocamera**: il riquadro Torcia e la scorciatoia della schermata di blocco comandano il LED tramite il suo driver nel kernel, quindi funzionano anche con la fotocamera guasta. Spegnimento automatico dopo 15 minuti; comando `torch on|off|status` da adb e SSH.
+- **Servizi più leggeri**: i programmi lanciati da `appliance`, `imou-gw` e `tailscaled` scendono da 70,7 a 19,7 ogni 10 secondi, con gli stessi controlli e gli stessi tempi.
+- **Solo italiano e inglese** nelle app di sistema.
+- **Limite termico dell'hotspot** a 65 °C invece di 57.
+- **GPS utilizzabile**: il servizio non spegne più la localizzazione a ogni avvio.
+- **Aggiornamenti automatici del sistema** spenti e senza indirizzo.
+- **Profili colore** (LiveDisplay) tolti: due demoni in meno. Le voci in Impostazioni restano.
+- **Tailscale 1.106.6**.
+- Indirizzo del progetto in Impostazioni, Info sullo smartphone, Numero build.
+- Toolchain: la sorgente spacchettata resta in `EXTRACTED/<nome>/` e le modifiche si fanno su copie.
+
+### Dimensioni
+| | Sorgente | v6 | v6b |
+|---|--:|--:|--:|
+| File di system (byte) | 2.167.311.277 | 1.652.073.032 | 1.448.775.230 |
+| File di vendor (byte) | 458.499.608 | 410.969.123 | 410.057.908 |
+| `system.img` (byte) | 5.242.880.000 | 1.694.543.872 | 1.483.247.616 |
+| Zip (byte) | 1.178.865.089 | 930.509.434 | 864.517.298 |
+
+Tolti da system 2024 file e 211 cartelle, da vendor 58 file. Il codice precompilato di SystemUI, 74 MB, non è più nella ROM: Android lo ricrea al primo avvio, che dura di più.
+
+### Verifiche fatte
+- **SystemUI e LineageParts** modificate: accettate dal verificatore della ROM stessa (`dex2oat64`) come le originali; una versione sbagliata apposta viene respinta. SystemUI si compila per intero.
+- **Lingue**: nei 15 APK ogni valore predefinito, inglese e italiano è identico alla sorgente; `idmap2` della ROM li legge e dà le stesse mappe degli overlay.
+- **Rimozioni**: 3212 programmi e librerie, APEX compresi, senza dipendenze rotte; nessun jar di avvio tolto; 103 app integre, con le librerie e i permessi che richiedono.
+- **Confronto con la sorgente**: 36 file modificati, tutti previsti, con modo, proprietario ed etichetta invariati. Le immagini ricavate dallo zip sono identiche a quelle controllate.
+- **Script** in un contenitore arm64 con la shell della ROM e comandi Android simulati: avvio da zero, hotspot e dati spenti a mano, cambio di rete, rete ferma, demone Tailscale bloccato, torcia. Lo stato letto dal socket di `tailscaled` vero coincide con quello della CLI.
+- **Non provata sul telefono.** Da verificare: avvio, LED della torcia, riquadro Torcia, limite termico, GPS, oltre ai punti della v6.
+
+### Flash
+Come la v6: TWRP, backup, Format Data venendo da un'altra ROM, `adb sideload`. Passando dalla v6 senza Format Data la localizzazione resta spenta finchè non la si riaccende in Impostazioni.
+
+---
 ## v6: LineageOS 24.0 (Android 17), stabilità, KernelSU ufficiale (build su macOS, 24/12/26)
 
 La v6 riparte dalla sorgente 24.0 senza GApps. Corregge le cause trovate di telefono irraggiungibile e riduce ancora il sistema.

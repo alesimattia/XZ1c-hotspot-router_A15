@@ -18,6 +18,8 @@ BYPASS_PRIORITY=5100
 BYPASS_MARK=0x80000/0xff0000
 JELLY_PACKAGE=org.lineageos.jelly
 LOOP_SECONDS=10
+NEWLINE='
+'
 
 . /system/etc/appliance/common.sh
 
@@ -42,20 +44,25 @@ ts() {
     "$SYSTEM_DIR/bin/tailscale" --socket="$SOCKET" "$@"
 }
 
-# Stato del solo nodo locale. Con il demone bloccato la CLI non risponde mai: il tempo massimo evita
-# che si fermi anche questo script, che lo deve riavviare.
+# Stato del solo nodo locale, chiesto al demone sul suo socket: è la stessa risposta di "tailscale status
+# --json", senza lanciare ogni volta quel programma da 32 MB. Con il demone bloccato non risponde
+# nessuno: il tempo massimo evita che si fermi anche questo script, che lo deve riavviare.
 node_status() {
-    timeout 10 "$SYSTEM_DIR/bin/tailscale" --socket="$SOCKET" status --json --peers=false 2>/dev/null
+    curl -s --max-time 10 --unix-socket "$SOCKET" \
+        "http://local-tailscaled.sock/localapi/v0/status?peers=false" 2>/dev/null
 }
 
 # Rilegge tailscale.env solo quando cambia; le preferenze si riapplicano al giro successivo.
 load_config() {
-    signature=$(cksum "$CONFIG_FILE" 2>/dev/null)
-    if [ -n "$config_loaded" ] && [ "$signature" = "$config_signature" ]; then
+    config_text=
+    if [ -r "$CONFIG_FILE" ]; then
+        config_text=$(<"$CONFIG_FILE")
+    fi
+    if [ -n "$config_loaded" ] && [ "$config_text" = "$loaded_text" ]; then
         return
     fi
     config_loaded=1
-    config_signature=$signature
+    loaded_text=$config_text
     set_defaults
     if [ -f "$CONFIG_FILE" ]; then
         . "$CONFIG_FILE"
@@ -79,7 +86,13 @@ pref_flags() {
 
 # Valore di un campo dell'ultimo stato letto, testo o vero/falso.
 status_field() {
-    echo "$status" | sed -n "s/^[[:space:]]*\"$1\": *\"\{0,1\}\([^\",]*\).*/\1/p" | head -n 1
+    field_value=${status#*"\"$1\":"}
+    if [ "$field_value" = "$status" ]; then
+        return
+    fi
+    field_value=${field_value# }
+    field_value=${field_value#\"}
+    echo "${field_value%%[\",$NEWLINE]*}"
 }
 
 # Regola di priorità 5100 per IPv4 e IPv6 verso la tabella che il kernel usa per il traffico
@@ -91,9 +104,20 @@ ensure_bypass_rule() {
         else
             probe=2606:4700:4700::1111
         fi
-        table=$(ip -"$family" route get "$probe" 2>/dev/null | sed -n 's/.* table \([^ ]*\).*/\1/p' | head -n 1)
-        current=$(ip -"$family" rule show 2>/dev/null \
-            | sed -n "s/^$BYPASS_PRIORITY:.* lookup \([^ ]*\).*/\1/p" | head -n 1)
+        route=$(ip -"$family" route get "$probe" 2>/dev/null)
+        table=${route#*" table "}
+        if [ "$table" = "$route" ]; then
+            table=
+        fi
+        table=${table%%[ $NEWLINE]*}
+        rules="$NEWLINE$(ip -"$family" rule show 2>/dev/null)"
+        current=${rules#*"$NEWLINE$BYPASS_PRIORITY:"}
+        if [ "$current" = "$rules" ]; then
+            current=
+        fi
+        current=${current%%"$NEWLINE"*}
+        current=${current##*" lookup "}
+        current=${current%% *}
         if [ "$table" = "$current" ]; then
             continue
         fi
@@ -112,10 +136,13 @@ ensure_hook() {
     table=$2
     chain=$3
     target=$4
-    if ! $tool -w -t "$table" -nL "$target" >/dev/null 2>&1; then
+    # La prima riga è la politica della catena, la seconda la sua prima regola
+    chain_rules=$($tool -w -t "$table" -S "$chain" 2>/dev/null)
+    first_rule=${chain_rules#*"$NEWLINE"}
+    if [ "${first_rule%%"$NEWLINE"*}" = "-A $chain -j $target" ]; then
         return
     fi
-    if [ "$($tool -w -t "$table" -S "$chain" 2>/dev/null | sed -n 2p)" = "-A $chain -j $target" ]; then
+    if ! $tool -w -t "$table" -nL "$target" >/dev/null 2>&1; then
         return
     fi
     while $tool -w -t "$table" -D "$chain" -j "$target" 2>/dev/null; do :; done
@@ -130,7 +157,8 @@ ensure_netfilter_hooks() {
 
 # Inoltro IPv4 per il subnet router: tailscaled non lo attiva da sè su Linux generico.
 ensure_ip_forward() {
-    if [ -n "$TS_ADVERTISE_ROUTES" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" != 1 ]; then
+    read_file /proc/sys/net/ipv4/ip_forward
+    if [ -n "$TS_ADVERTISE_ROUTES" ] && [ "$file_value" != 1 ]; then
         echo 1 > /proc/sys/net/ipv4/ip_forward
         log_message "ip_forward attivato"
     fi

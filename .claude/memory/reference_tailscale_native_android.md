@@ -27,8 +27,9 @@ La ROM include i binari Linux ufficiali `tailscaled` e `tailscale` (statici arm6
 ## Servizio della ROM
 - Stato del nodo e configurazione in `/data/adb/tailscale` (`tailscale.env`, ricaricato quando cambia); CLI `/system/bin/tailscale` con il socket del demone, da root.
 - Default: `--hostname=xz1c-gateway --advertise-routes=192.168.69.0/24 --accept-dns=false --accept-routes=false --snat-subnet-routes=true --netfilter-mode=nodivert`, `--no-logs-no-support` per non consumare traffico in log.
-- Login: con `authkey` in file usa `--auth-key=file:`, altrimenti lancia `tailscale up` e apre l'`AuthURL` (da `status --json`) in Jelly dopo la configurazione iniziale. Jelly toglie `; wv` e `Version/4.0` dallo user agent e ha la modalità desktop.
-- `BackendState` resta `Running` anche a nodo scollegato: conta `Self.Online` di `status --json --peers=false`. `check_health` riavvia il demone dopo `TS_HEALTH_SECONDS` senza contatto con internet funzionante; `timeout` sulla CLI perchè con il demone bloccato non risponde mai.
+- Login: con `authkey` in file usa `--auth-key=file:`, altrimenti lancia `tailscale up` e apre l'`AuthURL` (dallo stato del nodo) in Jelly dopo la configurazione iniziale. Jelly toglie `; wv` e `Version/4.0` dallo user agent e ha la modalità desktop.
+- `BackendState` resta `Running` anche a nodo scollegato: conta `Self.Online`. `check_health` riavvia il demone dopo `TS_HEALTH_SECONDS` senza contatto con internet funzionante.
+- Lo stato si legge con `curl --max-time 10 --unix-socket <sock> 'http://local-tailscaled.sock/localapi/v0/status?peers=false'`: stesso JSON di `tailscale status --json --peers=false` (confrontato campo per campo con il demone vero), senza lanciare ogni 10 s il programma da 32 MB. Tempo massimo obbligatorio: con il demone bloccato non risponde nessuno.
 - `TS_TUN=auto`: se in TUN il control plane resta irraggiungibile con la rete presente, riparte in `userspace-networking` (con proxy SOCKS5 e HTTP per le app) fino al riavvio successivo.
 - Dopo il login restano passi fuori dal telefono: etichetta e scadenza della chiave nel pannello, approvazione della route (o `autoApprovers`), `--accept-routes` sui client che devono raggiungere la subnet.
 

@@ -16,13 +16,16 @@ system.img:
      kernel riconosce il manager solo in /data/app, quindi il servizio appliance lo installa da qui.
   3) SERVIZIO appliance (/system/etc/init/appliance.rc, /system/etc/appliance/): provisioning,
      impostazioni senza Google, root, hotspot e dati mobili sempre accesi, recupero della rete,
-     limite di carica, traccia dei guasti, spazio dati extra.
-  4) build.prop: nessuna bootanimation nè procedura guidata, porta adb TCP, log del kernel in logd,
-     nessun factory reset automatico, servizi AdServices e personalizzazione spenti.
+     limite di carica, traccia dei guasti, spazio dati extra. Un secondo servizio comanda la torcia
+     senza passare dalla fotocamera, con il comando /system/bin/torch.
+  4) build.prop: indirizzo del progetto nel numero di build, nessuna bootanimation nè procedura guidata, porta adb TCP, log del kernel in logd,
+     nessun factory reset automatico, servizi AdServices e personalizzazione spenti, nessun indirizzo
+     di aggiornamento del sistema.
 
 vendor.img (radice = partizione):
-  5) componenti NFC dello SO-02K (CXD224x), recovery di serie, demoni senza utilizzatori con le loro
-     voci nel manifest VINTF, librerie orfane; Widevine parte solo a richiesta.
+  5) componenti NFC dello SO-02K (CXD224x), recovery di serie, demoni senza utilizzatori e demoni dei
+     profili colore (LiveDisplay) con le loro voci nel manifest VINTF, librerie orfane; Widevine parte
+     solo a richiesta.
   6) /etc/fstab.lilac senza `fileencryption` (salvo variante -fbe): richiede Format Data.
 
 system e vendor:
@@ -106,8 +109,8 @@ APP_DIRS = [
 # Cartelle intere che non sono app
 EXTRA_DIRS = [
     "/system/system_ext/etc/dpm", "/system/etc/perfetto", "/system/system_ext/usr/share/vim",
-    # codice precompilato per LineageParts, che image_patches.py modifica
-    "/system/system_ext/priv-app/LineageParts/oat",
+    # codice precompilato per LineageParts e SystemUI, che image_patches.py modifica: Android lo rifà
+    "/system/system_ext/priv-app/LineageParts/oat", "/system/system_ext/priv-app/SystemUI/oat",
 ]
 
 OVERLAY_BASE = "/system/product/overlay"
@@ -212,7 +215,9 @@ SINGLE_FILES = [
         "libFidoCryptoJNI", "libFidoCrypto_system", "libGPQTEEC_system", "libQTEEConnector_system",
         "libseccam", "libsecureui_svcsock_system", "vendor.qti.hardware.qteeconnector@1.0",
         "vendor.qti.hardware.tui_comm@1.0")
-] + ["/system/lib64/vendor.qti.hardware.qdutils_disp@1.0.so"]
+] + [f"/system/lib64/{name}.so" for name in (
+    "vendor.qti.hardware.qdutils_disp@1.0", "vendor.display.color@1.0", "vendor.display.color@1.1",
+    "vendor.display.color@1.2", "vendor.display.postproc@1.0")]
 
 # ============================================================================
 #  SOLO 64 BIT
@@ -268,6 +273,16 @@ VENDOR_SINGLE_FILES = [
     "/lib/libQTEEConnector_vendor.so", "/lib64/libQTEEConnector_vendor.so",
     "/lib64/libGPQTEEC_vendor.so",
     "/bin/dpmQmiMgr", "/lib64/libdpmqmihal.so", "/lib64/com.qualcomm.qti.dpm.api@1.0.so",
+    # Profili colore: demone di LiveDisplay e demone colore Qualcomm. La funzione dichiarata
+    # org.lineageos.livedisplay resta: senza, LineageParts va in errore nelle sue pagine sullo schermo.
+    "/bin/hw/vendor.lineage.livedisplay-service.sdm",
+    "/etc/init/vendor.lineage.livedisplay-service.sdm.rc",
+    "/etc/vintf/manifest/vendor.lineage.livedisplay-service.sdm-dm.xml",
+    "/etc/vintf/manifest/vendor.lineage.livedisplay-service.sdm-pa.xml",
+    "/lib64/vendor.lineage.livedisplay-V1-ndk.so",
+    "/bin/hw/vendor.display.color@1.0-service", "/etc/init/vendor.display.color@1.0-service.rc",
+    "/lib64/libsdm-disp-apis.so", "/lib64/vendor.display.color@1.0.so",
+    "/lib64/vendor.display.color@1.1.so", "/lib64/vendor.display.postproc@1.0.so",
     # librerie che nessun binario nè APK della ROM richiama
     "/lib64/libfastcvopt.so",
     "/lib/libprotobuf-cpp-full.so", "/lib64/libprotobuf-cpp-full.so",
@@ -278,7 +293,8 @@ VENDOR_SINGLE_FILES = [
 # Voci del manifest VINTF dei demoni tolti (CAS e clearkey hanno un frammento proprio, cancellato)
 VENDOR_MANIFEST = "/etc/vintf/manifest.xml"
 VENDOR_REMOVED_HALS = ["com.qualcomm.qti.dpm.api", "vendor.qti.hardware.qdutils_disp",
-                       "vendor.qti.hardware.qteeconnector", "vendor.qti.hardware.tui_comm"]
+                       "vendor.qti.hardware.qteeconnector", "vendor.qti.hardware.tui_comm",
+                       "vendor.display.color", "vendor.display.postproc"]
 # (rc, servizio) definiti in un rc comune: si toglie solo il loro blocco
 VENDOR_REMOVED_SERVICES = [("/etc/init/hw/init.yoshino.srv.rc", "dpmQmiMgr")]
 # file di testo da cui togliere le righe che contengono una di queste stringhe
@@ -329,12 +345,22 @@ APPLIANCE_FILES = [
     ("common.sh", f"{APPLIANCE_DIR}/common.sh", "0100644"),
     ("network.sh", f"{APPLIANCE_DIR}/network.sh", "0100644"),
     ("diagnostics.sh", f"{APPLIANCE_DIR}/diagnostics.sh", "0100644"),
+    ("torch.sh", f"{APPLIANCE_DIR}/torch.sh", "0100755"),
+    ("torch-command.sh", "/system/bin/torch", "0100755"),
     ("appliance.env.example", f"{APPLIANCE_DIR}/appliance.env.example", "0100644"),
 ]
 
+# Pagina del progetto, visibile in Impostazioni, Info sullo smartphone, Numero build. Il valore intero
+# resta sotto i 92 caratteri, il limite delle proprietà lette nel modo classico.
+PROJECT_URL = "https://github.com/alesimattia/XZ1c-hotspot-router_A15"
+DISPLAY_ID = "ro.build.display.id=CP2A.260605.016 release-keys"
+DISPLAY_ID_REPLACE = {DISPLAY_ID + "\n": f"{DISPLAY_ID} {PROJECT_URL}\n"}
+
 BUILDPROP_REPLACE = {
+    **DISPLAY_ID_REPLACE,
     "persist.vendor.dpm.tcm=1": "persist.vendor.dpm.tcm=0",
     "persist.traced.enable=1": "persist.traced.enable=0",
+    "lineage.updater.uri=https://raw.githubusercontent.com/mirvora/lineageos-lilac-releases/main/lilac.json\n": "",
 }
 BUILDPROP_APPEND = """\
 ####################################
@@ -356,7 +382,10 @@ ro.system_settings.service.odp_enabled=false
 # Gesto indietro senza animazione
 persist.wm.debug.predictive_back_anim=0
 """
-PRODUCT_PROP_REPLACE = {"ro.storage_manager.enabled=true": "ro.storage_manager.enabled=false"}
+PRODUCT_PROP_REPLACE = {
+    **DISPLAY_ID_REPLACE,
+    "ro.storage_manager.enabled=true": "ro.storage_manager.enabled=false",
+}
 
 # Ordine delle note di licenza in THIRD_PARTY_NOTICES.txt (file in TOOLS/licenses)
 NOTICE_FILES = ["NOTICE-header.txt", "tailscale-LICENSE.txt", "go2rtc-LICENSE.txt",
@@ -548,7 +577,7 @@ def _install_appliance(tc, img, log=print):
     init_ctx = tc.context_of(img, "/system/etc/init")
     for source_name, dest, mode in APPLIANCE_FILES:
         source = tc.lf_copy(os.path.join(APPLIANCE_SOURCE_DIR, source_name), source_name)
-        tc.write_file(img, source, dest, mode=mode, ctx=etc_ctx)
+        tc.write_file(img, source, dest, mode=mode, ctx=tc.context_of(img, os.path.dirname(dest), etc_ctx))
         log(f"  {dest} ({mode[-4:]})")
     tc.write_file(img, TETHERCTL_DEX, f"{APPLIANCE_DIR}/tetherctl.dex", ctx=etc_ctx)
     tc.write_file(img, compose_notices(tc), f"{APPLIANCE_DIR}/THIRD_PARTY_NOTICES.txt", ctx=etc_ctx)

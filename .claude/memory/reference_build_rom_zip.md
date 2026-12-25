@@ -13,17 +13,17 @@ Opzioni: `--boot <img>` (stessa versione del kernel della sorgente, altrimenti s
 
 ## Prerequisiti
 - Rete per il primo download di Tailscale e go2rtc in `EXTRACTED/assets`; KernelSU, OpenSSH, `tetherctl.dex` e TWRP sono nel repository. Un hash diverso ferma la build.
-- Immagini raw in `EXTRACTED/` (5,2 GB system, 1,6 GB vendor) da cancellare a zip pronto, più la cartella di lavoro.
+- La sorgente spacchettata con le immagini originali resta in `EXTRACTED/<nome sorgente>/`; le copie modificate `EXTRACTED/{system,vendor}.img` (5,2 e 1,6 GB) e la cartella di lavoro si cancellano a zip pronto.
 
 ## Fasi di rom_build.py
 0. asset; 1. sorgente; 2. `brotli -d` e `sdat2img`; 3. system: `appliance_system`, `image_patches`, `openssh_system`, `tailscale_system`, `imou_gateway`; 4. vendor: debloat, `image_patches`, solo 64 bit, FBE spenta; 5. fsck, shrink, limite di `system.img` a 2200 MiB (oltre c'è lo spazio dati `Extra`); 6. `img2simg`, `img2sdat -v 4`, `brotli -q 9`; 7. boot con cmdline modificata, TWRP, `update-binary` della 22.2, zip STORE non firmato.
 
 ## Controlli
-- Dry-run sulla 24.0 r2: 2018 file e 209 cartelle da system, 47 file da vendor, nessun `[skip] assente`; ogni contenuto da modificare viene cercato anche in dry-run.
+- Dry-run sulla 24.0 r2: 2024 file e 211 cartelle da system, 58 file da vendor, nessun `[skip] assente`; ogni contenuto da modificare viene cercato anche in dry-run.
 - Andata e ritorno: `sdat2img` dei dat dello zip, poi `debugfs` su file, hash, etichetta e modo.
 
 ## Pubblicazione
-Release GitHub con due asset: lo zip principale e l'immagine TWRP, che serve alla prima installazione perchè lo zip si flasha da una recovery già presente. La variante `-fbe` non si pubblica.
+Solo se l'utente la chiede. Release GitHub con due asset: lo zip principale e l'immagine TWRP, che serve alla prima installazione perchè lo zip si flasha da una recovery già presente. La variante `-fbe` non si pubblica.
 
 ## Vincoli
 - `img2sdat` accetta solo immagini sparse: `img2simg` prima. `transfer.list` versione 4; `*.patch.dat` vuoti ma presenti.

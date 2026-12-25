@@ -57,12 +57,15 @@ log_message() {
 
 # Rilegge appliance.env solo quando cambia, ripartendo dai default; ritorna 0 se l'ha riletto.
 load_config() {
-    signature=$(cksum "$CONFIG_FILE" 2>/dev/null)
-    if [ -n "$config_loaded" ] && [ "$signature" = "$config_signature" ]; then
+    config_text=
+    if [ -r "$CONFIG_FILE" ]; then
+        config_text=$(<"$CONFIG_FILE")
+    fi
+    if [ -n "$config_loaded" ] && [ "$config_text" = "$loaded_text" ]; then
         return 1
     fi
     config_loaded=1
-    config_signature=$signature
+    loaded_text=$config_text
     set_defaults
     if [ -f "$CONFIG_FILE" ]; then
         . "$CONFIG_FILE"
@@ -78,7 +81,8 @@ tetherctl() {
 
 # Impostazioni senza servizi Google e animazioni: Settings persistenti, ripeterle non costa nulla. Il
 # controllo di connettività resta acceso, verso Cloudflare: senza, Android considera sempre valida la
-# rete mobile e non prova mai a recuperarla.
+# rete mobile e non prova mai a recuperarla. Gli aggiornamenti automatici del sistema restano spenti: la
+# ROM si aggiorna solo da recovery.
 apply_system_settings() {
     settings put global ntp_server "$NTP_SERVER"
     settings put global auto_time 1
@@ -87,7 +91,7 @@ apply_system_settings() {
     settings put global captive_portal_fallback_url http://cp.cloudflare.com/generate_204
     settings put global captive_portal_other_fallback_urls http://cp.cloudflare.com/generate_204
     settings put global captive_portal_mode 1
-    cmd location set-location-enabled false 2>/dev/null || settings put secure location_mode 0
+    settings put global ota_disable_automatic_update 1
     if [ "$ANIMATIONS_OFF" = 1 ]; then
         settings put global window_animation_scale 0
         settings put global transition_animation_scale 0
@@ -144,6 +148,10 @@ ensure_adb_root() {
     if [ "$ADB_ROOT" != 1 ] || [ -z "$ksu_installed" ] || [ "$adb_root_attempts" -ge 3 ]; then
         return
     fi
+    # Finchè resta in vita l'adbd già controllato, con la stessa porta, non c'è altro da fare
+    if [ -n "$checked_adbd" ] && [ "$checked_adbd" = "$adbd_pid $ADB_TCP_PORT" ] && [ -d "/proc/$adbd_pid" ]; then
+        return
+    fi
     if [ "$(getprop persist.adb.tcp.port)" != "$ADB_TCP_PORT" ]; then
         setprop persist.adb.tcp.port "$ADB_TCP_PORT"
         setprop ctl.restart adbd
@@ -151,6 +159,9 @@ ensure_adb_root() {
     fi
     current_adbd_uid=$(adbd_uid)
     if [ -z "$current_adbd_uid" ] || [ "$current_adbd_uid" = 0 ]; then
+        adbd_pid=$(pidof adbd)
+        adbd_pid=${adbd_pid%% *}
+        checked_adbd=${adbd_pid:+"$adbd_pid $ADB_TCP_PORT"}
         return
     fi
     adb_root_attempts=$((adb_root_attempts + 1))
@@ -225,7 +236,7 @@ ensure_hotspot() {
 
 # Dati mobili accesi; senza SIM il comando non ha effetto, quindi si riprova al più ogni minuto.
 ensure_mobile_data() {
-    if [ "$MOBILE_DATA_ENABLED" != 1 ] || [ "$(settings get global mobile_data)" = 1 ]; then
+    if [ "$MOBILE_DATA_ENABLED" != 1 ] || [ "$(cmd settings get global mobile_data)" = 1 ]; then
         return
     fi
     now=$(uptime_seconds)
@@ -244,7 +255,10 @@ ensure_mobile_data() {
 ensure_wakelock() {
     case "$KEEP_AWAKE" in
         always) wanted=1 ;;
-        charging) wanted=$(cat "$USB_PRESENT_NODE" 2>/dev/null) ;;
+        charging)
+            read_file "$USB_PRESENT_NODE"
+            wanted=$file_value
+            ;;
         *) wanted=0 ;;
     esac
     if [ "$wanted" = "$wakelock_state" ]; then
@@ -275,15 +289,20 @@ ensure_charge_limit() {
         return
     fi
     charge_limit=0
-    if [ "$(settings get --lineage system charging_control_enabled)" = 1 ] \
-        && [ "$(settings get --lineage system charging_control_mode)" = 3 ]; then
-        charge_limit=$(settings get --lineage system charging_control_charging_limit)
+    if [ "$(cmd settings get --lineage system charging_control_enabled)" = 1 ] \
+        && [ "$(cmd settings get --lineage system charging_control_mode)" = 3 ]; then
+        charge_limit=$(cmd settings get --lineage system charging_control_charging_limit)
     fi
     case "$charge_limit" in
         [1-9][0-9]) wanted_limit="1 $((charge_limit - 1)) $((charge_limit - 6))" ;;
         *) wanted_limit="0 0 0" ;;
     esac
-    current_limit="$(cat "$BATTERY_DIR/lrc_enable") $(cat "$BATTERY_DIR/lrc_socmax") $(cat "$BATTERY_DIR/lrc_socmin")"
+    read_file "$BATTERY_DIR/lrc_enable"
+    current_limit=$file_value
+    read_file "$BATTERY_DIR/lrc_socmax"
+    current_limit="$current_limit $file_value"
+    read_file "$BATTERY_DIR/lrc_socmin"
+    current_limit="$current_limit $file_value"
     if [ "$wanted_limit" = "$current_limit" ]; then
         return
     fi
@@ -358,7 +377,8 @@ while true; do
     ensure_provisioned
     ensure_ksu
     ensure_adb_root
-    current_hotspot=$(tethered_wifi_interface)
+    update_tethered_interface
+    current_hotspot=$tethered_interface
     ensure_hotspot "$current_hotspot"
     ensure_adb_firewall "$current_hotspot"
     ensure_mobile_data

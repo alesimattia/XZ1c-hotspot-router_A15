@@ -9,11 +9,15 @@ system.img:
   - LineageParts: il cursore del limite di carica parte da 40% invece che da 70%;
   - webview.apk: solo le librerie a 64 bit, le uniche che la ROM può eseguire;
   - LatinIME.apk: dizionari svuotati, la tastiera scrive senza suggerimenti;
-  - overlay framework-res: sfondo predefinito nero.
+  - overlay framework-res: sfondo predefinito nero;
+  - SystemUI: il riquadro Torcia comanda il LED tramite il servizio appliance-torch invece che tramite
+    la fotocamera, quindi funziona anche con la fotocamera guasta;
+  - APK con tabelle grandi: solo testi predefiniti, inglesi e italiani.
 vendor.img:
   - HAL di carica Lineage: dichiara solo l'interruttore, perchè il "bypass" su questo hardware
     stacca l'USB e il framework finisce per riattaccarlo in ciclo;
-  - libcameralight.so: corrente minima della torcia a 200 mA per LED invece di 25.
+  - libcameralight.so: corrente minima della torcia a 200 mA per LED invece di 25;
+  - thermal-engine.conf: l'hotspot si spegne a 65 °C invece che a 57.
 
 Ogni modifica controlla il contenuto atteso e ferma la build se non lo trova, così una sorgente
 diversa non viene alterata alla cieca. Gli APK modificati conservano il blocco firma: Android carica
@@ -23,6 +27,7 @@ import hashlib
 import struct
 import zlib
 
+from resource_table import keep_languages
 from rom_toolchain import ToolchainError
 
 LINEAGE_PARTS_APK = "/system/system_ext/priv-app/LineageParts/LineageParts.apk"
@@ -31,6 +36,8 @@ LATINIME_APK = "/system/product/app/LatinIME/LatinIME.apk"
 WALLPAPER_OVERLAY = "/system/product/overlay/framework-res__lineage_lilac__auto_generated_rro_product.apk"
 CHARGE_HAL = "/bin/hw/vendor.lineage.health-service.default"
 CAMERA_LIGHT_LIB = "/lib/libcameralight.so"
+SYSTEMUI_APK = "/system/system_ext/priv-app/SystemUI/SystemUI.apk"
+THERMAL_CONF = "/etc/thermal-engine.conf"
 
 # const/high16 di 70.0f e di 40.0f nel codice che prepara il cursore (ChargingLimitPreference)
 CHARGE_LIMIT_CODE = (bytes.fromhex("15008c42"), bytes.fromhex("15002042"))
@@ -39,6 +46,43 @@ CHARGE_HAL_CODE = (bytes.fromhex("0a2840f969008052f30308aa"), bytes.fromhex("0a2
 # chip_torch_set_current: soglia e valore minimo, 25000 µA -> 200704 µA (200 mA scritti nel nodo)
 TORCH_CODE = (bytes.fromhex("089846f2a711884204dcffe746f2a8100890"),
               bytes.fromhex("08984ff44431884204dcffe74ff444300890"))
+
+# Torcia di SystemUI, FlashlightControllerImpl. La libreria di Android scrive lo stato della torcia in
+# Settings.Secure flashlight_enabled dentro mTorchCallback.onTorchModeChanged(nome, stato): qui la si
+# chiama al posto della fotocamera, con lo stesso numero e tipo di argomenti.
+TORCH_CODE_CLASSES2 = [
+    # getCameraId: return "flashlight_enabled", un nome fisso al posto della ricerca di una fotocamera
+    (bytes.fromhex("54a012be6e102e0800000c00"), bytes.fromhex("1a00a3a21100000000000000")),
+    # avvio: registerTorchCallback(...) -> onTorchModeChanged(nome, false), torcia disponibile e spenta
+    (bytes.fromhex("542012be542113be542219be6e3030081002"),
+     bytes.fromhex("1f00bd4d542119be12026e303aaf01020000")),
+    # comando: setTorchMode(nome, stato) -> onTorchModeChanged(nome, stato), senza il blocco esterno,
+    # che il metodo chiamato acquisisce già da sè nell'ordine giusto
+    (bytes.fromhex("1d00550114be32311f00540112be540211be6e1090d002000c021f02bd4d6e3031082103"
+                   "28100d0328100d031a013c1c1a02a5177130e80e2103121312016e3041af30011e000e001e002703"),
+     bytes.fromhex("0000550114be32311f00540119be540211be6e1090d002000c021f02bd4d6e303aaf2103"
+                   "28100d0328100d031a013c1c1a02a5177130e80e2103121312016e3041af300100000e0000002703")),
+]
+# Riquadro: flashlightTileWithLevelProvider (intensità, legge la fotocamera) -> flashlightTileProvider
+TORCH_CODE_CLASSES = [(bytes.fromhex("54011db554001fb571106ce40000"), bytes.fromhex("54011db554001db571106ce40000"))]
+
+# [msm_therm] di thermal-engine.conf: la terza soglia spegne il tethering (s_tether)
+TETHER_LIMIT = [(b"thresholds 55000 56600 57000 73000", b"thresholds 55000 56600 65000 73000"),
+                (b"thresholds_clr 54000 55000 56600 0", b"thresholds_clr 54000 55000 64600 0")]
+
+LANGUAGES = ("en", "it")
+# APK rimasti nella ROM con una tabella delle risorse da circa 1 MB in su. Quelli dentro gli APEX hanno
+# il contenuto firmato e non si toccano.
+LOCALIZED_APKS = [
+    "/system/framework/framework-res.apk", "/system/app/KeyChain/KeyChain.apk",
+    "/system/priv-app/CameraCommon/CameraCommon.apk", "/system/priv-app/DocumentsUI/DocumentsUI.apk",
+    "/system/priv-app/PackageInstaller/PackageInstaller.apk",
+    "/system/priv-app/SemcCameraUI/SemcCameraUI.apk", "/system/priv-app/TeleService/TeleService.apk",
+    LATINIME_APK, "/system/product/app/messaging/messaging.apk", "/system/product/priv-app/Dialer/Dialer.apk",
+    "/system/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk", LINEAGE_PARTS_APK,
+    "/system/system_ext/priv-app/Settings/Settings.apk", SYSTEMUI_APK,
+    "/system/system_ext/priv-app/XperiaParts/XperiaParts.apk",
+]
 
 EMPTY_DICTIONARY = bytes(4)  # troppo corto per l'intestazione: DictionaryFactory lo scarta
 WALLPAPER_SIZE = (720, 1280)
@@ -57,9 +101,16 @@ def replace_once(data, change, what):
     return data.replace(old, new)
 
 
-def patch_dex(data, change, what):
-    """replace_once su un file dex, con firma SHA-1 e checksum Adler-32 dell'intestazione rifatti."""
-    body = bytearray(replace_once(data, change, what))
+def replace_all_once(data, changes, what):
+    """replace_once per ogni modifica dell'elenco."""
+    for change in changes:
+        data = replace_once(data, change, what)
+    return data
+
+
+def patch_dex(data, changes, what):
+    """replace_all_once su un file dex, con firma SHA-1 e checksum Adler-32 dell'intestazione rifatti."""
+    body = bytearray(replace_all_once(data, changes, what))
     body[12:32] = hashlib.sha1(bytes(body[32:])).digest()
     body[8:12] = struct.pack("<I", zlib.adler32(bytes(body[12:])))
     return bytes(body)
@@ -149,7 +200,7 @@ def black_png(width, height):
 
 def lower_charge_limit(data):
     """LineageParts con il limite di carica impostabile da 40%."""
-    dex = patch_dex(_stored_entry(data, "classes.dex"), CHARGE_LIMIT_CODE, "minimo del limite di carica")
+    dex = patch_dex(_stored_entry(data, "classes.dex"), [CHARGE_LIMIT_CODE], "minimo del limite di carica")
     return rebuild_apk(data, replace={"classes.dex": dex})
 
 
@@ -178,18 +229,35 @@ def black_wallpaper(data):
     return rebuild_apk(data, replace={name: image for name in wallpapers})
 
 
+def torch_without_camera(data):
+    """SystemUI con il riquadro Torcia classico, che scrive lo stato voluto in flashlight_enabled."""
+    return rebuild_apk(data, replace={
+        "classes.dex": patch_dex(_stored_entry(data, "classes.dex"), TORCH_CODE_CLASSES, "riquadro della torcia"),
+        "classes2.dex": patch_dex(_stored_entry(data, "classes2.dex"), TORCH_CODE_CLASSES2, "comando della torcia"),
+    })
+
+
+def only_kept_languages(data):
+    """APK con i soli testi predefiniti e delle lingue di LANGUAGES."""
+    return rebuild_apk(data, replace={
+        "resources.arsc": keep_languages(_stored_entry(data, "resources.arsc"), LANGUAGES)})
+
+
 # (descrizione, file, funzione dai byte originali a quelli modificati)
 SYSTEM_PATCHES = [
     ("limite di carica da 40%", LINEAGE_PARTS_APK, lower_charge_limit),
     ("WebView solo a 64 bit", WEBVIEW_APK, webview_64bit_only),
     ("dizionari della tastiera svuotati", LATINIME_APK, empty_dictionaries),
     ("sfondo predefinito nero", WALLPAPER_OVERLAY, black_wallpaper),
-]
+    ("torcia senza fotocamera", SYSTEMUI_APK, torch_without_camera),
+] + [("solo italiano e inglese", path, only_kept_languages) for path in LOCALIZED_APKS]
 VENDOR_PATCHES = [
     ("HAL di carica senza bypass", CHARGE_HAL,
      lambda data: replace_once(data, CHARGE_HAL_CODE, "HAL di carica")),
     ("torcia a 200 mA", CAMERA_LIGHT_LIB,
      lambda data: replace_once(data, TORCH_CODE, "corrente della torcia")),
+    ("limite termico dell'hotspot a 65 °C", THERMAL_CONF,
+     lambda data: replace_all_once(data, TETHER_LIMIT, "soglie di msm_therm")),
 ]
 
 
